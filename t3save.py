@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.5.0"  # modifié par release.py
+VERSION = "1.5.1"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -439,7 +439,7 @@ def conversations(c):
         conv["base"] = COTES[conv["cote"]]  # un dossier par logiciel
         conv["dossier"] = f"{nom_fichier(conv['projet'])}/{heure(conv['cree'], '%Y-%m-%d')} {nom_fichier(conv['titre'])} ({court(conv['id'])})"
         envoi = lire_meta(c, "envoi:" + conv["id"])
-        conv["envoi"] = envoi and {"date": envoi["date"], "a_jour": envoi["rev"] >= conv["rev_totale"]}
+        conv["envoi"] = envoi and {"date": envoi["date"], "a_jour": envoi["rev"] >= conv["rev_totale"] and envoi.get("forme") == Documents.FORMAT}
     return sorted(racines.values(), key=lambda x: x["derniere"], reverse=True)
 
 
@@ -785,19 +785,31 @@ def ecrire_si_change(chemin, contenu):
     os.replace(tmp, chemin)
 
 
-def inventaire(base):
+def inventaire(base, niveau=1):
     """Dossiers de conversation déjà présents, par identifiant court. Une seule lecture, car un NAS répond lentement."""
-    return {d.name[-10:]: d for motif in ("*/*", "*/*/*") for d in base.glob(motif) if re.search(r"\([0-9a-f]{8}\)$", d.name) and d.is_dir()}
+    trouves = {}
+    try:
+        with os.scandir(base) as entrees:
+            for e in entrees:
+                if not e.is_dir():
+                    continue
+                if niveau > 1 and re.search(r"\([0-9a-f]{8}\)$", e.name):
+                    trouves[e.name[-10:]] = Path(e.path)
+                elif niveau < 3:
+                    trouves.update(inventaire(e.path, niveau + 1))
+    except (FileNotFoundError, PermissionError):
+        pass
+    return trouves
 
 
 def dossier_existant(base, conv, connus=None):
     """Retrouve <logiciel>/<projet>/<conversation>, même si un nom a changé, et le range au bon endroit.
     Avant la 1.4, les conversations T3 étaient directement dans <projet>/<conversation>."""
     cible, cle = base / conv["base"] / conv["dossier"], f"({court(conv['id'])})"
-    if cible.exists() or not base.is_dir():
-        return cible
     connus = inventaire(base) if connus is None else connus
     ancien = connus.get(cle)
+    if ancien == cible or cible.exists() or not base.is_dir():
+        return cible
     if ancien and ancien.is_dir():
         try:
             cible.parent.mkdir(parents=True, exist_ok=True)
@@ -942,26 +954,38 @@ class Documents:
 
 # ---------------------------------------------------------------------- envoi
 
-def copier_dossier(source, cible):
-    """Copie ce qui a changé. N'efface jamais rien à l'arrivée."""
-    copies = 0
-    for f in source.rglob("*"):
-        if not f.is_file() or f.suffix == ".tmp":
+def lister(dossier, prefixe=""):
+    """Taille et date de chaque fichier. Lu par dossier entier : sur un NAS, bien plus rapide que fichier par fichier."""
+    trouves = {}
+    try:
+        with os.scandir(dossier) as entrees:
+            for e in entrees:
+                if e.is_dir():
+                    trouves.update(lister(e.path, f"{prefixe}{e.name}/"))
+                elif not e.name.endswith(".tmp"):
+                    trouves[prefixe + e.name] = [e.stat().st_size, e.stat().st_mtime]
+    except FileNotFoundError:
+        pass
+    return trouves
+
+
+def copier_dossier(source, cible, envoyes=None):
+    """Copie ce qui a changé depuis le dernier envoi (`envoyes`), ou, sans historique, ce qui diffère à l'arrivée.
+    N'efface jamais rien à l'arrivée. Rend le nombre de copies et le nouvel historique."""
+    ici, copies = lister(source), 0
+    la_bas, marge = (lister(cible), 3) if envoyes is None else (envoyes, 0)
+    for nom, (taille, date) in ici.items():
+        deja = la_bas.get(nom)
+        if deja and deja[0] == taille and abs(deja[1] - date) <= marge:
             continue
-        dest, info = cible / f.relative_to(source), f.stat()
-        try:
-            d = dest.stat()
-            if d.st_size == info.st_size and abs(d.st_mtime - info.st_mtime) < 3:
-                continue
-        except OSError:
-            pass
+        dest = cible / nom
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".tmp")
-        shutil.copyfile(f, tmp)
+        shutil.copyfile(source / nom, tmp)
         os.replace(tmp, dest)
-        os.utime(dest, (info.st_atime, info.st_mtime))
+        os.utime(dest, (date, date))
         copies += 1
-    return copies
+    return copies, ici
 
 
 def creneau(instant, heure):
@@ -1014,7 +1038,7 @@ class Application:
                 return
         with closing(self.archive.ouvrir()) as c, c:
             ecrire_meta(c, "destination", str(chemin or ""))
-            c.execute("delete from meta where cle like 'envoi:%'")
+            c.execute("delete from meta where cle like 'envoi:%' or cle like 'envoyes:%'")
             ecrire_meta(c, "nuit", creneau(datetime.now(), self.heure_envoi))
         self._viser(chemin)
         self.envoi.update(ok=None, message="")
@@ -1135,6 +1159,7 @@ class Application:
         return True
 
     def _envoyer(self, ident, nuit=None):
+        """Envoie ce que l'historique ne connaît pas encore. Une conversation envoyée seule est, elle, comparée à sa copie."""
         try:
             destination = self.destination
             if not destination.is_dir():
@@ -1146,20 +1171,28 @@ class Application:
             except Exception:
                 log.exception("capture avant envoi")
             toutes, connus = self.conversations(), inventaire(destination)
+            la_bas = set(connus)  # `connus` se complète au fil de l'envoi
             for x in toutes:
                 if x["envoi"]:  # range aussi celles qui n'ont rien de nouveau à envoyer
                     dossier_existant(destination, x, connus)
-            convs = [x for x in toutes if ident in (None, x["id"])
-                     and not (nuit and x["envoi"] and x["envoi"]["a_jour"])]
+            present = lambda x: f"({court(x['id'])})" in la_bas
+            convs = [x for x in toutes if x["id"] == ident or ident is None
+                     and not (x["envoi"] and x["envoi"]["a_jour"] and (nuit or present(x)))]
             self.envoi["total"] = len(convs)
             fichiers, echecs = 0, []
             for conv in convs:
+                if self.destination != destination:
+                    raise OSError("Le dossier d'envoi a changé pendant l'envoi : relance-le")
                 self.envoi["message"] = conv["titre"]
                 try:
                     source = self.documents.ecrire(conv)
-                    fichiers += copier_dossier(source, dossier_existant(destination, conv, connus))
+                    envoyes = self.lire("envoyes:" + conv["id"]) if ident is None and present(conv) else None
+                    copies, envoyes = copier_dossier(source, dossier_existant(destination, conv, connus), envoyes)
+                    fichiers += copies
                     with closing(self.archive.ouvrir()) as c, c:
-                        ecrire_meta(c, "envoi:" + conv["id"], {"date": maintenant(), "rev": conv["rev_totale"]})
+                        if self.destination == destination:
+                            ecrire_meta(c, "envoi:" + conv["id"], {"date": maintenant(), "rev": conv["rev_totale"], "forme": Documents.FORMAT})
+                            ecrire_meta(c, "envoyes:" + conv["id"], envoyes)
                 except OSError as e:
                     log.exception("envoi de %s", conv["titre"])
                     echecs.append(f"{conv['titre']} ({e.strerror or e})")

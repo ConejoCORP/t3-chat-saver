@@ -11,6 +11,7 @@ from argparse import Namespace
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import journal
 import maj
@@ -320,6 +321,54 @@ class Cas(Base):
         self.app.envoi_de_nuit()
         self.assertEqual(len(lances), 1)  # relancé : au prochain passage seulement
 
+    def test_historique_des_envois(self):
+        self.t3.element("x", 1, type="command_execution", input="ls", output="ligne\n" * 500)
+        self.elements()
+        self.app.capture_a_jour = lambda: None
+        (self.d / "nas").mkdir()
+        compares, lister = [], t3save.lister
+
+        def espion(dossier, prefixe=""):
+            if not prefixe and "nas" in Path(dossier).parts:
+                compares.append(dossier)
+            return lister(dossier, prefixe)
+
+        def envoyer(ident=None):
+            compares.clear()
+            self.app.verrou_envoi.acquire()
+            with mock.patch.object(t3save, "lister", espion):
+                self.app._envoyer(ident)
+            self.assertTrue(self.app.envoi["ok"], self.app.envoi)
+            return self.app.envoi["message"]
+
+        self.assertIn("1 conversation envoyée", envoyer())
+        self.assertEqual(len(compares), 1)  # premier envoi : on regarde ce qui est déjà là
+        self.assertEqual(envoyer(), "Rien de nouveau à envoyer")
+        self.assertEqual(compares, [])
+
+        # Un message de plus : seuls les fichiers changés partent, sans relire le NAS.
+        dossier = next((self.d / "nas" / "saver").glob("*/*/*"))
+        sortie = next((dossier / "sorties").iterdir())
+        sortie.unlink()
+        self.t3.element("y", 2, type="assistant_message", text="la suite")
+        self.elements()
+        self.assertIn("1 conversation envoyée", envoyer())
+        self.assertEqual(compares, [])
+        self.assertIn("la suite", (dossier / "conversation.md").read_text("utf-8"))
+        self.assertFalse(sortie.exists())
+        self.assertIn("1 fichier mis", envoyer("fil-a"))  # envoyée seule : comparée à sa copie, donc réparée
+        self.assertTrue(sortie.exists())
+
+        # Dossier effacé du NAS : il est renvoyé en entier.
+        shutil.rmtree(dossier)
+        self.assertIn("1 conversation envoyée", envoyer())
+        self.assertTrue(sortie.exists())
+
+        # Documents d'une nouvelle forme : renvoyés même si la conversation n'a pas bougé.
+        with mock.patch.object(t3save.Documents, "FORMAT", 99):
+            self.assertIn("1 conversation envoyée", envoyer())
+        self.assertIn("1 conversation envoyée", envoyer())
+
     def test_un_dossier_par_logiciel(self):
         self.t3.element("x", 1, type="assistant_message", text="a")
         self.elements()
@@ -329,7 +378,7 @@ class Cas(Base):
         vieux.mkdir(parents=True)
         (vieux / "note.txt").write_text("à garder", "utf-8")
         with closing(self.app.archive.ouvrir()) as c, c:
-            t3save.ecrire_meta(c, "envoi:fil-a", {"date": "", "rev": conv["rev_totale"]})
+            t3save.ecrire_meta(c, "envoi:fil-a", {"date": "", "rev": conv["rev_totale"], "forme": t3save.Documents.FORMAT})
         self.app.capture_a_jour = lambda: None
         self.app.verrou_envoi.acquire()
         self.app._envoyer(None, "2020-01-01T03:00:00")  # rien de nouveau, mais l'ancien rangement est corrigé

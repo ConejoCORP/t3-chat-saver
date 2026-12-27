@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.5.1
+
+- **Envoi bien plus rapide** : l'appli retient ce qu'elle a déjà envoyé et ne copie que les nouveautés, sans tout recomparer à l'arrivée. Le premier envoi après la mise à jour fait une dernière comparaison complète.
+- Le bouton d'une conversation la compare toujours à sa copie, pour réparer un fichier effacé là-bas.
+
 ## 1.5.0
 
 - **Codex et Antigravity** : comme pour Claude, l'appli lit aussi le journal que ces agents gardent sur le PC quand T3 les lance. L'export a donc leurs jetons à chaque réponse.
