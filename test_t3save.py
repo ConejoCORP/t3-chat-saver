@@ -294,6 +294,48 @@ class Cas(Base):
             self.assertEqual((c["pc"], c["actif"]), (bilan["pc"], False))
             self.assertIn("autre ordi", t3save.avertir(c))
 
+    def test_deux_ordis_meme_dossier(self):
+        self.t3.element("x", 1, type="assistant_message", text="au moment de l'import")
+        self.t3.c.commit()
+        (self.d / "statev2.sqlite").write_bytes((self.d / "t3.sqlite").read_bytes())
+        transfert.exporter(self.d / "cle", self.d, self.d / "projets", [])
+        local = FausseBase(self.d / "local.sqlite")
+        self.addCleanup(local.c.close)
+        local.c.commit()
+        nas = self.d / "nas"
+        ici = t3save.Application(Namespace(source=self.d / "local.sqlite", donnees=self.d / "ici", destination=nas, sessions=self.d / "vide"))
+        ici.capture.importer(transfert.trouver(self.d / "cle")[0], lambda x: None)
+        nas.mkdir()
+
+        def envoyer(app, ident=None):
+            app.capture_a_jour = lambda: None
+            app.verrou_envoi.acquire()
+            app._envoyer(ident)
+            self.assertTrue(app.envoi["ok"], app.envoi)
+            return app.envoi["message"]
+
+        self.assertIn("1 conversation envoyée", envoyer(ici))
+        with mock.patch.object(t3save.Documents, "FORMAT", 99):
+            self.assertIn("1 conversation envoyée", envoyer(ici))  # l'autre ordi n'envoie rien : on continue ici
+
+        # L'autre ordi envoie à son tour, avec un message et un titre plus récents.
+        self.app.destination = nas
+        self.t3.element("y", 2, type="assistant_message", text="la suite")
+        self.t3.fil("fil-a", "Nouveau nom")
+        self.elements()
+        self.assertIn("1 conversation envoyée", envoyer(self.app))
+        dossier, = nas.glob("*/*/*")
+        avant = t3save.lister(dossier)
+        self.assertEqual(envoyer(ici), "Rien de nouveau à envoyer")
+        self.assertIn("l'autre ordi", envoyer(ici, "fil-a"))
+        with mock.patch.object(t3save.Documents, "FORMAT", 99):
+            self.assertEqual(envoyer(ici), "Rien de nouveau à envoyer")
+        self.assertEqual([d for d in nas.glob("*/*/*")], [dossier])
+        self.assertIn("Nouveau nom", dossier.name)
+        self.assertEqual(t3save.lister(dossier), avant)
+        shutil.rmtree(dossier)  # plus de copie du tout : la nôtre vaut mieux que rien
+        self.assertIn("1 conversation envoyée", envoyer(ici))
+
     def test_creneau_de_nuit(self):
         self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 2, 59), "03:00"), "2026-01-01T03:00:00")
         self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 3, 0), "03:00"), "2026-01-02T03:00:00")

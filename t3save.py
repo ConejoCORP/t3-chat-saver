@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.5.1"  # modifié par release.py
+VERSION = "1.5.2"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -678,12 +678,15 @@ def mesurer(c, fil):
     return {"tours": len(tours), "actif": actif, "en_cours_depuis": en_cours, "jetons": jetons(c, fil)}
 
 
+IMPORTEE = "**Conversation importée depuis un autre ordi ("  # relu à l'arrivée par `tenue_ailleurs` : ne pas changer
+
+
 def avertir(conv):
     """Prévient qu'une conversation a été réimportée. Vide si tout a été pris en direct."""
     if not conv["importe"]:
         return ""
     if conv["pc"]:
-        return (f"**Conversation importée depuis un autre ordi ({conv['pc']}) le {heure(conv['importe'], '%d/%m/%Y à %H:%M')}.** Rien n'a été pris en "
+        return (f"{IMPORTEE}{conv['pc']}) le {heure(conv['importe'], '%d/%m/%Y à %H:%M')}.** Rien n'a été pris en "
                 f"direct : c'est une relecture après coup de ce que {COTES[conv['cote']]} avait gardé là-bas. Il peut manquer des sorties, des messages "
                 "supprimés, des changements de réglages ou des mesures, et les chemins de fichiers sont ceux de l'autre ordi.")
     suite = "La suite a été prise en direct." if (conv["derniere"] or "") > conv["importe"] else "Rien n'a été pris en direct."
@@ -988,6 +991,17 @@ def copier_dossier(source, cible, envoyes=None):
     return copies, ici
 
 
+def tenue_ailleurs(conv, dossier):
+    """Vrai si l'ordi d'où vient cette conversation l'envoie lui-même ici. Sa copie suit la conversation, la nôtre est figée."""
+    if not conv["pc"]:
+        return False
+    try:
+        with open(dossier / "A-LIRE-EN-PREMIER.md", encoding="utf-8", errors="replace") as f:
+            return IMPORTEE not in f.read(5000)
+    except FileNotFoundError:
+        return False
+
+
 def creneau(instant, heure):
     """Dernier passage de l'heure d'envoi automatique (« HH:MM »), aujourd'hui ou hier."""
     h, m = map(int, heure.split(":"))
@@ -1173,22 +1187,26 @@ class Application:
             toutes, connus = self.conversations(), inventaire(destination)
             la_bas = set(connus)  # `connus` se complète au fil de l'envoi
             for x in toutes:
-                if x["envoi"]:  # range aussi celles qui n'ont rien de nouveau à envoyer
-                    dossier_existant(destination, x, connus)
+                cle = f"({court(x['id'])})"
+                if x["envoi"] and connus.get(cle) != destination / x["base"] / x["dossier"] and not (cle in la_bas and tenue_ailleurs(x, connus[cle])):
+                    dossier_existant(destination, x, connus)  # range aussi celles qui n'ont rien de nouveau à envoyer
             present = lambda x: f"({court(x['id'])})" in la_bas
             convs = [x for x in toutes if x["id"] == ident or ident is None
                      and not (x["envoi"] and x["envoi"]["a_jour"] and (nuit or present(x)))]
             self.envoi["total"] = len(convs)
-            fichiers, echecs = 0, []
+            fichiers, laissees, echecs = 0, 0, []
             for conv in convs:
                 if self.destination != destination:
                     raise OSError("Le dossier d'envoi a changé pendant l'envoi : relance-le")
                 self.envoi["message"] = conv["titre"]
                 try:
-                    source = self.documents.ecrire(conv)
                     envoyes = self.lire("envoyes:" + conv["id"]) if ident is None and present(conv) else None
-                    copies, envoyes = copier_dossier(source, dossier_existant(destination, conv, connus), envoyes)
-                    fichiers += copies
+                    if present(conv) and tenue_ailleurs(conv, connus[f"({court(conv['id'])})"]):
+                        laissees += 1
+                    else:
+                        source = self.documents.ecrire(conv)
+                        copies, envoyes = copier_dossier(source, dossier_existant(destination, conv, connus), envoyes)
+                        fichiers += copies
                     with closing(self.archive.ouvrir()) as c, c:
                         if self.destination == destination:
                             ecrire_meta(c, "envoi:" + conv["id"], {"date": maintenant(), "rev": conv["rev_totale"], "forme": Documents.FORMAT})
@@ -1200,11 +1218,12 @@ class Application:
             if echecs:
                 self.envoi.update(ok=False, message="Échec pour : " + ", ".join(echecs))
             else:
-                n = len(convs)
+                n = len(convs) - laissees
                 if nuit:
                     self.noter("nuit", max(nuit, self.lire("nuit") or ""))  # l'heure a pu changer pendant l'envoi
-                self.envoi.update(ok=True, message="Rien de nouveau à envoyer" if not n else f"{n} conversation{'s envoyées' if n > 1 else ' envoyée'}, "
-                                                   f"{fichiers} fichier{'s' * (fichiers > 1)} mis à jour")
+                message = (f"{n} conversation{'s envoyées' if n > 1 else ' envoyée'}, {fichiers} fichier{'s' * (fichiers > 1)} mis à jour" if n else
+                           "Copie laissée telle quelle : l'autre ordi envoie lui-même cette conversation" if ident and laissees else "Rien de nouveau à envoyer")
+                self.envoi.update(ok=True, message=message)
         except Exception as e:
             log.exception("envoi")
             self.envoi.update(ok=False, message=str(e))

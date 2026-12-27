@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 1.5.2
+
+- **Deux ordis, un seul dossier d'envoi** : une conversation importée d'un autre ordi ne remplace plus sur le NAS la copie plus récente que cet ordi envoie lui-même.
+
 ## 1.5.1
 
 - **Envoi bien plus rapide** : l'appli retient ce qu'elle a déjà envoyé et ne copie que les nouveautés, sans tout recomparer à l'arrivée. Le premier envoi après la mise à jour fait une dernière comparaison complète.
