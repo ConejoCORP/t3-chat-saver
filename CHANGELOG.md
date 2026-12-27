@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.3.0
+
+- **Autre ordi** : prépare une copie des conversations d'un ordi, puis importe-la sur un autre. Aucun code de connexion n'est copié, et réimporter ne crée pas de doublon.
+- Dans la frise, chaque compactage est un trait violet qui traverse toutes les pistes.
+
 ## 1.2.0
 
 - **Côté Claude Desktop** : en plus de T3 Code, l'appli archive les conversations de l'onglet Code de Claude. Chaque côté a son interrupteur.

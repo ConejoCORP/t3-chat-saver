@@ -12,7 +12,7 @@
   --fond: #0d0e10; --carte: #15171a; --choix: #1d2024; --survol: #16181b; --trait: #ffffff14; --rail: #ffffff17;
   --encre: #edeff2; --doux: #969ba3; --vert: #4ade80; --alerte: #ff7b72; --ambre: #f5b74f;
   --k-messages: #6b8cff; --k-reflexion: #8a8d97; --k-commandes: #4fae7b; --k-outils: #e0a94a;
-  --k-fichiers: #45b6c9; --k-sous: #c78bff; --k-evenements: #626772;
+  --k-fichiers: #45b6c9; --k-sous: #f283b6; --compactage: #a66bff; --k-evenements: #626772;
   --texte: "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Code", Consolas, monospace;
 }
@@ -135,7 +135,7 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 .g-utilisateur, .g-question, .g-plan { --k: var(--k-messages); } .g-agent { --k: #f1f3f7; }
 .g-reflexion { --k: var(--k-reflexion); } .g-commande { --k: var(--k-commandes); } .g-outil { --k: var(--k-outils); }
 .g-fichier { --k: var(--k-fichiers); } .g-sousagent { --k: var(--k-sous); } .g-systeme, .g-etape { --k: var(--k-evenements); }
-.g-compactage { --k: var(--ambre); } .g-changement { --k: #f1f3f7; } .el.g-erreur, .el.echec { --k: var(--alerte); }
+.g-compactage { --k: var(--compactage); } .g-changement { --k: #f1f3f7; } .el.g-erreur, .el.echec { --k: var(--alerte); }
 .parle { padding: 9px 0; }
 .parle::after { left: 76px; width: 14px; height: 14px; top: 15px; }
 .parle > time { line-height: 26px; }
@@ -186,7 +186,7 @@ pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-w
 #bas { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); border: 0; border-radius: 99px; background: #f1f3f7; color: #0d0e10; padding: 7px 16px; font-size: 13px; font-weight: 580; box-shadow: 0 4px 18px #0009; }
 dialog { background: var(--carte); color: var(--encre); border: 1px solid #ffffff24; border-radius: 14px; padding: 22px 24px; width: min(560px, 92vw); }
 dialog::backdrop { background: #000a; }
-dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { color: var(--doux); margin: 0 0 14px; font-size: 13.5px; }
+dialog p.ko { color: var(--alerte); } dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { color: var(--doux); margin: 0 0 14px; font-size: 13.5px; }
 #notes { max-height: 46vh; overflow-y: auto; border-block: 1px solid var(--trait); padding: 14px 0; }
 #majerreur { color: var(--alerte); margin: 12px 0 0; }
 .boutons { display: flex; gap: 8px; margin-top: 16px; } .boutons button { border: 1px solid var(--trait); background: none; border-radius: 8px; padding: 7px 13px; font-size: 13.5px; }
@@ -210,7 +210,8 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
     <div><b>T3 Chat Saver</b><div class="capture"><i class="point" id="voyant"></i><span id="capture">Connexion…</span></div></div>
   </div>
   <div id="cotes" role="group" aria-label="Logiciels archivés"></div>
-  <div id="cotenote"><button class="lien" id="reimporter" title="Va chercher aussi les conversations d'avant"></button></div>
+  <div id="cotenote"><button class="lien" id="reimporter" title="Va chercher aussi les conversations d'avant"></button>
+    <button class="lien" id="autre" title="Récupérer les conversations d'un autre ordi">Autre ordi</button></div>
   <nav id="liste" aria-label="Conversations"></nav>
   <div class="pied">
     <button id="maj" hidden><b></b><span></span></button>
@@ -246,6 +247,13 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
   <button id="bas" hidden></button>
   <div id="bulle" hidden></div>
 </main>
+<dialog id="fenautre">
+  <h2>Conversations d'un autre ordi</h2>
+  <p>Les conversations restent sur l'ordi où elles ont eu lieu. Pour les réunir, fais-en une copie là-bas, dans un dossier que les deux voient (NAS, cloud, clé USB), puis importe-la ici.</p>
+  <p>La copie contient tes conversations en clair : efface-la une fois importée.</p>
+  <p id="etatautre" role="status"></p>
+  <div class="boutons"><button id="fermerautre">Fermer</button><button id="exporter">Préparer une copie de cet ordi</button><button class="nas" id="importer">Importer une copie</button></div>
+</dialog>
 <dialog id="fenmaj">
   <h2></h2><p></p><div id="notes"></div><p id="majerreur" role="alert" hidden></p>
   <div class="boutons"><button id="ignorer">Ignorer cette version</button><button id="tard">Plus tard</button><button class="nas" id="installer">Mettre à jour</button></div>
@@ -495,7 +503,7 @@ function voirResume() {
     gauche.append(el("h2", { textContent: `Fichiers modifiés (${fichiers.size})` }), ...tri.slice(0, 6).map(([nom, [n, e]]) => saut(e, nom.split(/[\\/]/).pop(), n > 1 ? `${n} fois` : "")));
   }
   const avis = x?.importe || racine?.importe;
-  z.replaceChildren(...[avis ? el("div", { className: "avis", role: "note", textContent: `Conversation réimportée le ${new Date(avis).toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. Ce qui s'est passé avant n'a pas été suivi en direct : il peut manquer des infos.` }) : null,
+  z.replaceChildren(...[avis ? el("div", { className: "avis", role: "note", textContent: `Conversation ${racine?.pc ? `importée depuis ${racine.pc}` : "réimportée"} le ${new Date(avis).toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. ${racine?.pc ? "Rien n'a été suivi en direct" : "Ce qui s'est passé avant n'a pas été suivi en direct"} : il peut manquer des infos.` }) : null,
     chiffres, el("div", { className: "deux" }, gauche, droite)].filter(Boolean));
 }
 const longue = s => s < 3600 ? duree(s) : `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}`;
@@ -548,10 +556,13 @@ function dessinerFrise() {
     const rouge = c.e.statut === "failed" || c.e.genre === "erreur"; if (rouge !== ko) continue;
     c.x = temps.vers(c.a); c.l = Math.max(2.5, temps.vers(c.b) - c.x); c.y = rang[c.k];
     g.globalAlpha = noeuds.get(c.e.id)?.hidden ? .18 : c === survole || c.e.id === survole?.e.id ? 1 : .82;
-    g.fillStyle = rouge ? couleur("--alerte") : c.e.genre === "agent" ? "#eef0f4" : c.e.genre === "compactage" ? couleur("--ambre") : couleur(c.k);
+    g.fillStyle = rouge ? couleur("--alerte") : c.e.genre === "agent" ? "#eef0f4" : c.e.genre === "compactage" ? couleur("--compactage") : couleur(c.k);
     g.beginPath(); g.roundRect(c.x, c.y + 2, c.l, PISTE - 4, Math.min(3, c.l / 2)); g.fill();
   }
   g.globalAlpha = 1;
+  // Un compactage efface le détail du contexte : un trait violet coupe toute la frise à cet endroit.
+  g.fillStyle = couleur("--compactage");
+  for (const c of clips) if (c.e.genre === "compactage") g.fillRect(c.x, HAUT - 3, 2, haut - HAUT + 3);
   const vu = visible(); $("haut").hidden = !vu; // la tête de lecture : ce qu'on est en train de lire dessous
   if (vu) { const x = temps.vers(Date.parse(vu.quand)); g.fillStyle = "#fff"; g.fillRect(x - .75, 16, 1.5, haut - 16); g.beginPath(); g.moveTo(x - 4.5, 13); g.lineTo(x + 4.5, 13); g.lineTo(x, 19); g.fill(); }
 }
@@ -659,7 +670,7 @@ function voirCotes(ici) {
     return el("div", { className: "cote" + (k === cote ? " vu" : "") }, b, inter);
   }));
   const c = cotes[cote], i = c?.import;
-  $("cotenote").hidden = !c?.actif || !c.present || !ici.length;
+  $("reimporter").hidden = !c?.actif || !c.present || !ici.length;
   $("reimporter").disabled = !!i?.en_cours;
   $("reimporter").textContent = i?.en_cours ? "Réimport en cours…" : i ? (i.nouvelles ? `${i.nouvelles} conversation${i.nouvelles > 1 ? "s" : ""} réimportée${i.nouvelles > 1 ? "s" : ""}` : "Rien d'autre à réimporter") : "Réimporter l'existant";
 }
@@ -707,6 +718,10 @@ async function tour() {
   try {
     const e = await api("/api/etat");
     voirMaj(e);
+    const t = e.transfert;
+    $("etatautre").textContent = t.message; $("etatautre").className = t.ok === false ? "ko" : ""; $("etatautre").hidden = !t.message;
+    $("exporter").disabled = $("importer").disabled = t.en_cours;
+    $("autre").textContent = t.en_cours ? "Copie en cours…" : "Autre ordi";
     vers = e.destination;
     $("nuit").textContent = vers ? `Envoi automatique chaque nuit à ${e.heure_envoi} h` : "";
     convs = e.conversations; cotes = e.cotes;
@@ -750,6 +765,9 @@ $("version").onclick = () => { $("version").textContent = "Recherche…"; api("/
 $("chercher").oninput = filtrer;
 $("bas").onclick = () => { $("fil").scrollTop = $("fil").scrollHeight; };
 $("reimporter").onclick = reimporter;
+$("autre").onclick = () => $("fenautre").showModal();
+$("fermerautre").onclick = () => $("fenautre").close();
+for (const action of ["exporter", "importer"]) $(action).onclick = () => api("/api/transfert", { action }).catch(panne);
 $("haut").onclick = () => { $("fil").scrollTop = 0; };
 let trame = 0;
 $("fil").onscroll = () => { cancelAnimationFrame(trame); trame = requestAnimationFrame(dessinerFrise); const z = $("fil"); if (z.scrollHeight - z.scrollTop - z.clientHeight < 90) $("bas").hidden = true; };

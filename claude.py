@@ -9,25 +9,17 @@ import difflib
 import hashlib
 import json
 import logging
-import os
 import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import journal
+from transfert import UTILES, dossiers_fiches, origine
 
 log = logging.getLogger("t3-chat-saver")
-UTILES = (b'"type":"assistant"', b'"type":"user"', b'"type":"queued_command"', b'"subtype":"compact_boundary"', b'"type":"custom-title"')
 FINS = {"end_turn", "max_tokens", "stop_sequence", "refusal"}
 RAPPEL = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
-
-
-def fiches_desktop():
-    """Dossiers où Claude Desktop range le titre et le projet de ses sessions."""
-    local, roaming = Path(os.environ.get("LOCALAPPDATA") or "."), Path(os.environ.get("APPDATA") or ".")
-    bases = [roaming / "Claude", *local.glob("Claude-Data/*"), *local.glob("Packages/Claude_*/LocalCache/Roaming/Claude")]
-    return [b / "claude-code-sessions" for b in bases if (b / "claude-code-sessions").is_dir()]
 
 
 def iso(millisecondes):
@@ -223,8 +215,9 @@ class Desktop:
     """Repère les sessions et lit la suite de chacune. Une passe est courte : la première lecture s'étale sur plusieurs."""
     INVENTAIRE, BUDGET, SILENCE = 15, 3, 1800
 
-    def __init__(self, dossier, images, fiches=None):
-        self.dossier, self.images, self.dossiers_fiches = Path(dossier), images, fiches
+    def __init__(self, dossier, images, fiches=None, pc=None):
+        """`pc` : nom de l'autre ordi quand on lit une copie, dont `fiches` est alors le contenu."""
+        self.dossier, self.images, self.dossiers_fiches, self.pc = Path(dossier), images, fiches, pc
         self.sessions, self.etats, self.fiches, self.prochain, self.reste = {}, {}, {}, 0, False
 
     def present(self):
@@ -234,7 +227,10 @@ class Desktop:
         self.sessions = {f: None for f in self.dossier.glob("*/*.jsonl")}
         for f in self.dossier.glob("*/*/subagents/agent-*.jsonl"):
             self.sessions[f] = f.parent.parent.with_suffix(".jsonl")
-        for base in fiches_desktop() if self.dossiers_fiches is None else self.dossiers_fiches:
+        if self.pc:
+            self.fiches = {n: (0, x) for n, x in enumerate(self.dossiers_fiches)}
+            return
+        for base in dossiers_fiches() if self.dossiers_fiches is None else self.dossiers_fiches:
             for f in Path(base).glob("*/*/local_*.json"):
                 try:
                     date = f.stat().st_mtime_ns
@@ -267,15 +263,15 @@ class Desktop:
                         continue
                     self.etats[f] = connu or {"lu": 0, "n": 0, "tours": 0}
                 etat = self.etats[f]
-                silence = time.time() - infos.st_mtime > self.SILENCE
+                silence = bool(self.pc) or time.time() - infos.st_mtime > self.SILENCE
                 bloquee = silence and (etat.get("tour") or {}).get("status") == "running"
                 if etat.get("ignore") or (infos.st_size == etat["lu"] and not bloquee and not complet):
                     continue
                 if not parent and "ignore" not in etat:
-                    origine = self.origine(f)
-                    if not origine:
+                    qui = origine(f)
+                    if not qui:
                         continue  # session tout juste créée
-                    etat["ignore"] = origine != "claude-desktop"
+                    etat["ignore"] = qui != "claude-desktop"
                     if etat["ignore"]:
                         ecrire(f"claude:{f.stem}", etat)
                         continue
@@ -295,17 +291,6 @@ class Desktop:
     @staticmethod
     def fil(f, parent):
         return f"claude-agent:{f.stem.removeprefix('agent-')}" if parent else f.stem
-
-    @staticmethod
-    def origine(f):
-        with open(f, "rb") as s:
-            for n, ligne in enumerate(s):
-                m = re.search(rb'"entrypoint":"([\w-]+)"', ligne)
-                if m:
-                    return m.group(1).decode()
-                if n > 2000:
-                    return "inconnue"
-        return None
 
     def lire(self, c, f, parent, etat, poser, taille, debut, silence, fiche):
         fil, change = self.fil(f, parent), [False]
@@ -343,8 +328,8 @@ class Desktop:
         if silence and etat["lu"] >= taille:  # plus rien depuis longtemps : le programme a été fermé en plein travail
             lecteur.finir_tour("interrupted")
         if etat.get("debut"):
-            if not connue and journal.en_retard(etat["debut"]):
-                noter("import", "import:" + fil, fil, {"quand": iso(time.time() * 1000)})
+            if not connue and (self.pc or journal.en_retard(etat["debut"])):
+                noter("import", "import:" + fil, fil, {"quand": iso(time.time() * 1000), "pc": self.pc})
             noter("fil", fil, fil, self.fiche_fil(c, f, parent, fil, etat, fiche, noter))
         return change[0]
 

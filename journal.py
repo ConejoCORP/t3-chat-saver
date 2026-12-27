@@ -40,24 +40,16 @@ class Sessions:
 
     def fichiers(self, elements):
         """(fichier, fil T3) des sessions rattachées à T3. `elements(genre)` lit l'archive."""
+        self.chemins = {f.stem: f for f in self.dossier.glob("*/*.jsonl")}
+        agents = {f.stem: f for f in self.dossier.glob("*/*/subagents/agent-*.jsonl")}
         for d in elements("fil_agent"):
             ident, fil = (d.get("nativeThreadRef") or {}).get("nativeId"), d.get("appThreadId")
-            if d.get("driver") != "claudeAgent" or not fil or not re.fullmatch(r"[\w-]+", str(ident)):
-                continue
-            if ident not in self.chemins:
-                trouve = next(self.dossier.glob(f"*/{ident}.jsonl"), None)
-                if not trouve:
-                    continue
-                self.chemins[ident] = trouve
-            yield self.chemins[ident], fil
+            if d.get("driver") == "claudeAgent" and fil and ident in self.chemins:
+                yield self.chemins[ident], fil
         for d in elements("sous_agent"):  # sous-agents internes à Claude
             ident, fil = (d.get("nativeTaskRef") or {}).get("nativeId"), d.get("childThreadId")
-            if d.get("driver") != "claudeAgent" or not fil or not re.fullmatch(r"[\w-]+", str(ident)):
-                continue
-            for parent in list(self.chemins.values()):
-                f = parent.with_suffix("") / "subagents" / f"agent-{ident}.jsonl"
-                if f.is_file():
-                    yield f, fil
+            if d.get("driver") == "claudeAgent" and fil and f"agent-{ident}" in agents:
+                yield agents[f"agent-{ident}"], fil
 
     def passer(self, elements, lire, ecrire, poser, force=False):
         if not force and time.monotonic() < self.prochaine:

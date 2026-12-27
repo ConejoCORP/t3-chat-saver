@@ -14,6 +14,7 @@ from pathlib import Path
 import journal
 import maj
 import t3save
+import transfert
 
 OPUS = {"instanceId": "claudeAgent", "model": "opus", "options": []}
 CODEX = {"instanceId": "codex", "model": "gpt", "options": [{"id": "effort", "value": "high"}]}
@@ -252,6 +253,37 @@ class Cas(Base):
         relance = t3save.Application(Namespace(source=self.d / "t3.sqlite", donnees=self.d, destination=None, sessions=self.d / "projets", fiches=[]))
         relance.capture.passer()
         self.assertEqual([x["nb"] for x in relance.conversations() if x["cote"] == "claude"], [nb + 1])
+
+    def test_autre_ordi(self):
+        self.t3.element("x", 1, type="command_execution", input="ls", output="là-bas")
+        self.t3.c.execute("create table auth_pairing_links(credential text)")
+        self.t3.c.execute("insert into auth_pairing_links values('CODE-SECRET')")
+        self.t3.c.commit()
+        quand = "2026-01-01T10:00:00.000Z"
+        message = {"type": "user", "timestamp": quand, "message": {"role": "user", "content": "Bonjour"}}
+        self.session("aaaaaaaa-1", message, {"type": "bridge-session", "cle": "CODE-SECRET"})
+        self.session("cccccccc-3", message, origine="cli")
+        fiches = self.d / "fiches" / "a" / "b"
+        fiches.mkdir(parents=True)
+        (fiches / "local_1.json").write_text(json.dumps({"cliSessionId": "aaaaaaaa-1", "title": "Titre", "jeton": "CODE-SECRET"}), "utf-8")
+        racine, bilan = transfert.exporter(self.d / "cle", self.d, self.d / "projets", [self.d / "fiches"])
+        self.assertEqual(bilan["t3"], 0)  # la base ne porte pas le nom attendu : rien à copier
+        (self.d / "statev2.sqlite").write_bytes((self.d / "t3.sqlite").read_bytes())
+        racine, bilan = transfert.exporter(self.d / "cle", self.d, self.d / "projets", [self.d / "fiches"])
+        self.assertEqual((bilan["t3"], bilan["sessions"], bilan["ignorees"]), (1, 1, {"cli": 1}))
+        self.assertFalse([f for f in racine.rglob("*") if f.is_file() and b"CODE-SECRET" in f.read_bytes()])
+
+        ici = t3save.Application(Namespace(source=self.d / "rien.sqlite", donnees=self.d / "ici", destination=self.d / "nas2", sessions=self.d / "vide"))
+        for _ in range(2):  # la seconde fois ne change rien
+            ici.a_importer = transfert.trouver(self.d / "cle")
+            ici.importer_copies()
+            self.assertTrue(ici.transfert["ok"], ici.transfert)
+            convs = {c["titre"]: c for c in ici.conversations()}
+            self.assertEqual(sorted(convs), ["Projet: test?", "Titre"])
+        self.assertIn("Rien de nouveau", ici.transfert["message"])
+        for c in convs.values():
+            self.assertEqual((c["pc"], c["actif"]), (bilan["pc"], False))
+            self.assertIn("autre ordi", t3save.avertir(c))
 
     def test_creneau_de_nuit(self):
         self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 2, 59), 3), "2026-01-01T03:00:00")
