@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -56,7 +57,7 @@ class Base(unittest.TestCase):
         self.t3 = FausseBase(self.d / "t3.sqlite")
         self.addCleanup(self.t3.c.close)
         self.app = t3save.Application(Namespace(source=self.d / "t3.sqlite", donnees=self.d, destination=self.d / "nas" / "saver",
-                                                sessions=self.d / "sessions"))
+                                                sessions=self.d / "sessions", codex=self.d / "codex"))
         self.t3.fil("fil-a", "Projet: test?")
 
     def elements(self, fil="fil-a"):
@@ -418,6 +419,107 @@ class Journal(Base):
         # La suite du journal de session est lue sans tout relire ni compter deux fois.
         self.session({**appel, "message": {**appel["message"], "id": "m2"}})
         self.assertEqual(sum(x["action"] == "jetons" for x in self.lignes()[1]), 2)
+
+    def agent(self, driver, ident):
+        self.t3.mettre("fil_agent", "provider-thread.updated", id="pt", threadId="fil-a", appThreadId="fil-a", driver=driver,
+                       nativeThreadRef={"nativeId": ident})
+        self.t3.mettre("tour", "run.updated", id="r1", threadId="fil-a", ordinal=1, status="completed", modelSelection=CODEX,
+                       startedAt="2026-01-01T10:00:00.000Z", completedAt="2026-01-01T10:09:00.000Z")
+
+    def ecrire(self, chemin, *lignes):
+        f = self.d / chemin
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lignes), "utf-8")
+        return f
+
+    IDENT = "01a28a3e-0000-7000-8000-000000000001"
+
+    def codex(self):
+        self.agent("codex", self.IDENT)
+        for n, (i, sortie) in enumerate((("exec-1", "x" * 1000), ("exec-2", "y" * 3000), ("exec-3", "z" * 1000)), 1):
+            self.t3.element(i, 1, ordinal=n, runId="r1", type="command_execution", input="ls", output=sortie, status="completed",
+                            nativeItemRef={"driver": "codex", "nativeId": i}, completedAt=f"2026-01-01T10:01:0{n}.000Z")
+        self.t3.element("c", 4, runId="r1", type="compaction", completedAt="2026-01-01T10:05:00.000Z")
+
+        def ligne(quand, genre, **p):
+            return {"timestamp": f"2026-01-01T{quand}Z", "type": genre, "payload": p}
+
+        def jetons(quand, total, lus, relus, ecrits, contexte):
+            return ligne(quand, "event_msg", type="token_count", rate_limits={"plan": "SECRET"}, info={
+                "total_token_usage": {"total_tokens": total},
+                "last_token_usage": {"input_tokens": lus, "cached_input_tokens": relus, "output_tokens": ecrits, "total_tokens": contexte}})
+
+        def appel(quand, ident, texte, *items):
+            return [ligne(quand, "response_item", type="custom_tool_call", call_id=ident, name="exec", input=""),
+                    *(ligne(quand, "event_msg", type="item_completed", item={"type": "CommandExecution", "id": i}) for i in items),
+                    ligne(quand, "response_item", type="custom_tool_call_output", call_id=ident, output=[{"type": "input_text", "text": texte}])]
+        entete = "Script completed\nWall time 1 seconds\nOutput:\n"
+        gardes = [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "SECRET"}]},
+                  {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "ma demande"}]},
+                  {"type": "compaction", "encrypted_content": "SECRET" * 10}]
+        self.ecrire(f"codex/sessions/2026/01/01/rollout-2026-01-01T10-00-00-{self.IDENT}.jsonl",
+                    ligne("10:00:00.000", "session_meta", id=self.IDENT, base_instructions="SECRET"),
+                    ligne("10:00:01.000", "turn_context", model="gpt", user_instructions="SECRET"),
+                    *appel("10:01:10.000", "a", entete + "x" * 100, "exec-1"), jetons("10:01:11.000", 110, 100, 60, 10, 110),
+                    jetons("10:01:12.000", 110, 100, 60, 10, 110),
+                    *appel("10:01:20.000", "b", entete + "Warning: truncated output (original token count: 9)\n" + "y" * 948, "exec-2", "exec-3"),
+                    ligne("10:05:00.000", "compacted", message="", replacement_history=gardes), jetons("10:05:00.100", 110, 0, 0, 0, 30),
+                    jetons("10:09:00.500", 160, 45, 40, 5, 50))
+
+    def verifier_codex(self, dossier, l):
+        par = {}
+        for x in l:
+            par.setdefault(x["action"], []).append(x)
+        self.assertEqual([(x["modele"], x["jetons_lus"], x["jetons_relus_du_cache"], x["jetons_ecrits"]) for x in par["jetons"]],
+                         [("gpt", 40, 60, 10), ("gpt", 5, 40, 5)])  # le relevé répété n'est pas compté deux fois
+        fin = par["fin du tour"][0]  # la dernière réponse, arrivée dans la seconde, compte dans le tour
+        self.assertEqual((fin["jetons_lus"], fin["jetons_relus_du_cache"], fin["jetons_ecrits"]), (45, 100, 15))
+        c = par["compactage"][0]
+        self.assertEqual((c["contexte_avant"], c["contexte_apres"], c["resume_chiffre"]), (110, 30, True))
+        garde = (dossier / c["resume_fichier"]).read_text("utf-8")
+        self.assertIn("ma demande", garde)
+        self.assertIn("60 caractères chiffrés", garde)
+        self.assertNotIn("SECRET", garde)
+        self.assertEqual([(x["caracteres_recus"], x.get("actions_rendues_ensemble")) for x in par["commande"]],
+                         [(100, None), (750, 2), (250, 2)])
+
+    def test_codex(self):
+        self.codex()
+        self.verifier_codex(*self.lignes())
+
+    def test_codex_venu_d_un_autre_ordi(self):
+        """Mêmes mesures depuis la copie allégée, où ne restent ni consignes, ni compte, ni contenu chiffré."""
+        self.codex()
+        t3 = self.d / "userdata"
+        t3.mkdir()
+        self.t3.c.commit()
+        shutil.copyfile(self.d / "t3.sqlite", t3 / "statev2.sqlite")
+        self.ecrire("codex/archived_sessions/rollout-2026-01-01T10-00-00-01a28a3e-0000-7000-8000-000000000002.jsonl", {"type": "SECRET"})
+        copie, bilan = transfert.exporter(self.d / "nas", t3, self.d / "sessions", [], codex=self.d / "codex")
+        self.assertEqual(bilan["codex"], 1)  # l'autre session n'a pas été lancée par T3
+        self.assertNotIn("SECRET", "".join(f.read_text("utf-8") for f in (copie / "codex").rglob("*.jsonl")))
+        self.app = t3save.Application(Namespace(source=self.d / "rien" / "x.sqlite", donnees=self.d / "ici", destination=None,
+                                                sessions=self.d / "vide", codex=self.d / "vide", fiches=[]))
+        self.app.capture.importer(copie, lambda x: None)
+        self.verifier_codex(*self.lignes())
+
+    def test_antigravity(self):
+        self.agent("antigravity", "conv-1")
+        entiere = "début " + "a" * 9000 + " fin de la sortie"
+        self.t3.element("a", 1, runId="r1", type="command_execution", input="ls", status="completed",
+                        output="[Earlier output truncated]\n" + entiere[-8000:], nativeItemRef={"driver": "antigravity", "nativeId": "call_1"})
+        base = {"source": "MODEL", "status": "DONE"}
+        self.ecrire("providers/antigravity/x/antigravity-acp/brain/conv-1/.system_generated/logs/transcript_full.jsonl",
+                    {**base, "step_index": 0, "type": "PLANNER_RESPONSE", "created_at": "2026-01-01T10:00:59Z", "model": "gemini",
+                     "input_tokens": 30, "cache_read_tokens": 20, "output_tokens": 4},
+                    {**base, "step_index": 1, "type": "GENERIC", "created_at": "2026-01-01T10:01:00Z",
+                     "content": "Created At: hier\nCompleted At: hier\n" + entiere},
+                    {**base, "step_index": 2, "type": "SYSTEM_MESSAGE", "created_at": "2026-01-01T10:02:00Z", "content": "tâche finie"})
+        dossier, l = self.lignes()
+        par = {x["action"]: x for x in l}
+        self.assertEqual([par[k]["jetons_relus_du_cache"] for k in ("jetons", "fin du tour")], [20, 20])
+        self.assertEqual(par["commande"]["caracteres"], len(entiere))  # la sortie coupée par T3 est complétée
+        self.assertIn("tâche finie", (dossier / "conversation.md").read_text("utf-8"))
 
     def test_analyse_des_commandes(self):
         lus, cherches, _ = journal.analyser("""cd "/a b"; sed -n '1,5p;9p' x.md | head -c 90; cat $F; cat > n.md <<'E'\ncat faux.md\nE\ntail -n 3 y.md""")

@@ -1,9 +1,9 @@
 """Journal des actions : qui a lu, cherché, lancé ou compacté quoi, quand, et combien ça a pesé.
 
-Il ne fait qu'écouter. Il se nourrit de l'archive de T3 et, pour les agents Claude, du journal de session
-que Claude écrit sur le disque (~/.claude/projects), lu en lecture seule et seulement pour les sessions
-rattachées à une conversation T3. On y trouve ce que T3 ne garde pas : le résumé d'un compactage, les
-jetons de chaque appel, et ce que l'IA a vraiment reçu quand une sortie trop longue est coupée.
+Il ne fait qu'écouter. Il se nourrit de l'archive de T3 et des journaux de session que Claude, Codex et
+Antigravity écrivent sur le disque, lus en lecture seule et seulement pour les sessions rattachées à une
+conversation T3. On y trouve ce que T3 ne garde pas : le résumé d'un compactage, les jetons de chaque
+appel, et ce que l'IA a vraiment reçu quand une sortie trop longue est coupée.
 """
 import json
 import logging
@@ -13,10 +13,11 @@ import re
 import time
 from pathlib import Path
 
+import transfert
 from commun import duree, heure, local, nombre, secondes, sortie_outil
 
 log = logging.getLogger("t3-chat-saver")
-SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+SESSIONS, CODEX = transfert.SESSIONS, transfert.CODEX
 
 
 def en_retard(date):
@@ -30,27 +31,31 @@ def resume(texte, maxi):
     return texte if len(texte) <= maxi else texte[:maxi] + "…"
 
 
-# ------------------------------------------------- journaux de session Claude
+# ------------------------------------------------- journaux de session des agents
 
 class Sessions:
     """Suit les journaux de session au fil de l'eau : seules les lignes nouvelles sont lues."""
     PAUSE = 10
 
-    def __init__(self, dossier=SESSIONS):
-        self.dossier, self.chemins, self.prochaine, self.reste = Path(dossier), {}, 0, []
+    def __init__(self, dossier=SESSIONS, codex=CODEX, t3=transfert.T3):
+        """`t3` : le dossier de T3, où Antigravity range ses journaux quand c'est T3 qui le lance."""
+        self.dossier, self.codex, self.t3, self.prochaine, self.reste = Path(dossier), Path(codex), Path(t3), 0, []
 
     def fichiers(self, elements):
-        """(fichier, fil T3) des sessions rattachées à T3. `elements(genre)` lit l'archive."""
-        self.chemins = {f.stem: f for f in self.dossier.glob("*/*.jsonl")}
+        """(clé, fichier, fil T3, lecteur) des sessions rattachées à T3. `elements(genre)` lit l'archive."""
+        journaux = {"claudeAgent": ({f.stem: f for f in self.dossier.glob("*/*.jsonl")}, extraire),
+                    "codex": (transfert.journaux_codex(self.codex), extraire_codex),
+                    "antigravity": (transfert.journaux_antigravity(self.t3), extraire_antigravity)}
         agents = {f.stem: f for f in self.dossier.glob("*/*/subagents/agent-*.jsonl")}
         for d in elements("fil_agent"):
             ident, fil = (d.get("nativeThreadRef") or {}).get("nativeId"), d.get("appThreadId")
-            if d.get("driver") == "claudeAgent" and fil and ident in self.chemins:
-                yield self.chemins[ident], fil
+            chemins, lecteur = journaux.get(d.get("driver"), ({}, None))
+            if fil and ident in chemins:
+                yield f"session:{ident}.jsonl", chemins[ident], fil, lecteur
         for d in elements("sous_agent"):  # sous-agents internes à Claude
             ident, fil = (d.get("nativeTaskRef") or {}).get("nativeId"), d.get("childThreadId")
             if d.get("driver") == "claudeAgent" and fil and f"agent-{ident}" in agents:
-                yield agents[f"agent-{ident}"], fil
+                yield f"session:agent-{ident}.jsonl", agents[f"agent-{ident}"], fil, extraire
 
     def passer(self, elements, lire, ecrire, poser, force=False, budget=math.inf):
         """Au-delà de `budget` secondes, s'arrête entre deux fichiers : l'appel suivant reprend à `reste`."""
@@ -59,55 +64,150 @@ class Sessions:
         self.prochaine, touches = time.monotonic() + self.PAUSE, set()
         self.reste, limite = self.reste or list(self.fichiers(elements)), time.monotonic() + budget
         while self.reste and time.monotonic() < limite:
-            chemin, fil = self.reste.pop(0)
-            cle = f"session:{chemin.name}"
+            cle, chemin, fil, lecteur = self.reste.pop(0)
             try:
-                taille, debut = chemin.stat().st_size, lire(cle) or 0
+                lu = lire(cle) or 0
+                debut, etat = lu if isinstance(lu, list) else (lu, {})  # `etat` : ce que le lecteur retient d'une ligne à l'autre
+                taille = chemin.stat().st_size
                 if taille == debut:
                     continue
                 if taille < debut:
-                    debut = 0
+                    debut, etat = 0, {}
+                etat["session"] = cle[8:-6]
                 with open(chemin, "rb") as f:
                     f.seek(debut)
                     for ligne in f:
                         if not ligne.endswith(b"\n"):  # ligne en cours d'écriture
                             break
                         debut += len(ligne)
-                        if b'"usage"' in ligne or b'"tool_result"' in ligne or b'"isCompactSummary"' in ligne:
-                            for genre, ident, donnees in extraire(ligne):
-                                if poser(genre, ident, fil, donnees):
-                                    touches.add(fil)
-                ecrire(cle, debut)
+                        for genre, ident, donnees in mesures(lecteur, ligne, etat):
+                            if poser(genre, ident, fil, donnees):
+                                touches.add(fil)
+                ecrire(cle, [debut, etat])
             except OSError as e:
                 log.info("journal de session illisible %s : %s", chemin, e)
         return touches
 
 
-def extraire(ligne):
-    """Ligne d'un journal de session -> mesures à garder (le contenu lui-même est déjà dans T3)."""
+def mesures(lecteur, ligne, etat):
+    """Une ligne inattendue est sautée : elle ne doit pas arrêter la lecture des suivantes."""
     try:
-        d = json.loads(ligne)
-        message, quand = d.get("message") or {}, d.get("timestamp")
-        contenu = message.get("content")
-        if d.get("type") == "assistant" and message.get("usage") and message.get("id"):
-            u = message["usage"]
-            yield "appel", message["id"], {
-                "quand": quand, "modele": message.get("model"),
-                "lus": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
-                "relus": u.get("cache_read_input_tokens") or 0, "ecrits": u.get("output_tokens") or 0}
-        elif d.get("isCompactSummary"):
-            yield "resume", d["uuid"], {"quand": quand, "texte": sortie_outil(contenu)}
-        elif d.get("type") == "user" and isinstance(contenu, list):
-            for b in contenu:
-                if isinstance(b, dict) and b.get("type") == "tool_result":
-                    c = b.get("content") or ""
-                    blocs = [{"type": "text", "text": c}] if isinstance(c, str) else c
-                    genres = {x.get("type") for x in blocs}
-                    if genres <= {"text", "image", "document"}:
-                        yield "recu", b["tool_use_id"], {
-                            "caracteres": sum(len(x.get("text") or "") for x in blocs), "medias": bool(genres - {"text"})}
+        return list(lecteur(ligne, etat))
     except (ValueError, KeyError, TypeError, AttributeError) as e:
-        log.info("ligne de session ignorée : %s", e)
+        log.info("ligne de session ignorée : %r", e)
+        return []
+
+
+def extraire(ligne, etat):
+    """Ligne d'un journal de Claude -> mesures à garder (le contenu lui-même est déjà dans T3)."""
+    if not (b'"usage"' in ligne or b'"tool_result"' in ligne or b'"isCompactSummary"' in ligne):
+        return
+    d = json.loads(ligne)
+    message, quand = d.get("message") or {}, d.get("timestamp")
+    contenu = message.get("content")
+    if d.get("type") == "assistant" and message.get("usage") and message.get("id"):
+        u = message["usage"]
+        yield "appel", message["id"], {
+            "quand": quand, "modele": message.get("model"),
+            "lus": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
+            "relus": u.get("cache_read_input_tokens") or 0, "ecrits": u.get("output_tokens") or 0}
+    elif d.get("isCompactSummary"):
+        yield "resume", d["uuid"], {"quand": quand, "texte": sortie_outil(contenu)}
+    elif d.get("type") == "user" and isinstance(contenu, list):
+        for b in contenu:
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                c = b.get("content") or ""
+                blocs = [{"type": "text", "text": c}] if isinstance(c, str) else c
+                genres = {x.get("type") for x in blocs}
+                if genres <= {"text", "image", "document"}:
+                    yield "recu", b["tool_use_id"], {
+                        "caracteres": sum(len(x.get("text") or "") for x in blocs), "medias": bool(genres - {"text"})}
+
+
+LONGUE = 7000  # T3 ne garde que la fin des sorties d'Antigravity, environ 8 000 caractères
+
+
+def extraire_antigravity(ligne, etat):
+    d = json.loads(ligne)
+    ident, contenu = f"{etat['session']}:{d['step_index']}", d.get("content") or ""
+    if d.get("input_tokens") is not None:
+        yield "appel", ident, {
+            "quand": d["created_at"], "modele": d.get("model"), "lus": d.get("input_tokens") or 0,
+            "relus": d.get("cache_read_tokens") or 0, "ecrits": d.get("output_tokens") or 0}
+    elif d.get("type") == "GENERIC" and len(contenu) > LONGUE:
+        yield "sortie", ident, {"quand": d["created_at"], "texte": re.sub(r"^Created At:.*\nCompleted At:.*\n", "", contenu)}
+    elif d.get("type") == "SYSTEM_MESSAGE":
+        yield "annonce", ident, {"quand": d["created_at"], "texte": contenu}
+
+
+def _garde_codex(p):
+    """Ce que Codex garde après un compactage : son résumé, le plus souvent chiffré, et des messages mot pour mot."""
+    morceaux, chiffre = [p["message"]] if p.get("message") else [], None
+    for x in transfert.abreger(p.get("replacement_history") or []):
+        if x.get("type") == "compaction":
+            chiffre = x.get("encrypted_content")
+        elif x.get("type") == "message" and x.get("role") in ("user", "assistant"):
+            genres = (x.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds") or []
+            blocs = x["content"] if isinstance(x.get("content"), list) else [{"text": x.get("content")}]
+            for n, b in enumerate(blocs):
+                genre, texte = genres[n] if n < len(genres) else "user", b.get("text") or ""
+                if x["role"] == "assistant" or genre.startswith("user"):
+                    morceaux.append(f"## {'Toi' if x['role'] == 'user' else 'Agent'}\n\n{texte}")
+                else:
+                    morceaux.append(f"({genre} : {nombre(len(texte))} caractères, non recopiés)")
+    if chiffre:
+        morceaux.insert(0, f"Codex chiffre le résumé qu'il écrit pour lui-même : il est illisible ici ({chiffre.strip('<>')} chiffrés). "
+                           "Il garde aussi ces messages, mot pour mot.")
+    return "\n\n".join(morceaux), bool(chiffre)
+
+
+def extraire_codex(ligne, etat):
+    if not any(x in ligne for x in (b'"token_count"', b'"turn_context"', b'"compacted"', b'"item_completed"', b'_call"', b'_call_output"')):
+        return
+    d = json.loads(ligne)
+    p, quand = d.get("payload") or {}, d.get("timestamp")
+    sorte = p.get("type")
+    if d.get("type") == "turn_context":
+        etat["modele"] = p.get("model")
+    elif d.get("type") == "compacted":
+        texte, chiffre = _garde_codex(p)
+        etat["compactage"] = {"quand": quand, "texte": texte, "chiffre": chiffre, "avant": etat.get("contexte")}
+        yield "resume", f"{etat['session']}:{quand}", etat["compactage"]
+    elif sorte == "token_count" and p.get("info"):
+        total, u = p["info"]["total_token_usage"]["total_tokens"], p["info"]["last_token_usage"]
+        if not u["input_tokens"]:  # pas un appel : la taille du contexte juste après un compactage
+            c = etat.pop("compactage", None)
+            if c:
+                yield "resume", f"{etat['session']}:{c['quand']}", {**c, "apres": u["total_tokens"]}
+        elif total != etat.get("total"):  # Codex répète parfois le même relevé
+            relus = u.get("cached_input_tokens") or 0
+            etat.update(total=total, contexte=u["total_tokens"])
+            yield "appel", f"{etat['session']}:{total}", {
+                "quand": quand, "modele": etat.get("modele"), "lus": u["input_tokens"] - relus, "relus": relus,
+                "ecrits": u.get("output_tokens") or 0}
+    elif sorte == "item_completed":
+        ouverts, item = etat.get("ouverts") or {}, p.get("item") or {}
+        if len(ouverts) == 1 and item.get("type") in ("CommandExecution", "McpToolCall", "Extension", "ImageView"):
+            next(iter(ouverts.values())).append(item["id"])
+    elif sorte in ("function_call", "custom_tool_call"):
+        etat.setdefault("ouverts", {})[p["call_id"]] = []
+    elif sorte in ("function_call_output", "custom_tool_call_output"):
+        items, sortie = etat.setdefault("ouverts", {}).pop(p["call_id"], []), p.get("output") or ""
+        blocs = [{"text": sortie}] if isinstance(sortie, str) else sortie
+        texte = "".join(b.get("text") or "" for b in blocs)
+        images = any(b.get("type") == "input_image" for b in blocs)
+        attente = bool(etat.get("attente"))  # un script laissé en fond : ses actions se mêlent à celles des appels suivants
+        if texte.startswith("Script running"):
+            etat["attente"] = True
+        elif attente and texte.startswith("Script "):
+            etat["attente"] = False
+        if attente or etat.get("attente") or not items or images and len(items) > 1:
+            return
+        coupe = "Warning: truncated output" in texte[:400]
+        recus = len(re.sub(r"^Script \w+\nWall time .*\nOutput:\n", "", texte))
+        if len(items) == 1 or coupe:
+            for i in items:
+                yield "recu", i, {"caracteres": recus, "medias": images, **({"ensemble": items} if len(items) > 1 else {})}
 
 
 # ------------------------------------------- ce que lit ou cherche une commande
@@ -309,10 +409,9 @@ def _resultats(o, sortie):
     return None
 
 
-def _action(e, d, recus):
+def _action(e, d):
     """Élément T3 -> mesures de l'action, ou None si ce n'en est pas une (message, réflexion…)."""
     t, sortie = d.get("type"), sortie_outil(d.get("output"))
-    recu = recus.get((d.get("nativeItemRef") or {}).get("nativeId")) or {}
     a = {"statut": ETATS.get(d.get("status")) or ("plantée" if e.get("echec") else "réussie"), "duree_s": e.get("duree")}
     if t == "command_execution":
         lectures, recherches, seule = analyser(d.get("input"))
@@ -334,7 +433,7 @@ def _action(e, d, recus):
     elif t == "compaction":
         texte = next((c for n, c in e["sections"] if n == "Résumé gardé"), e.get("texte") or "")
         a = {"action": "compactage", **a, "contexte_avant": d.get("beforeTokenCount"),
-             "contexte_apres": d.get("afterTokenCount"), "resume": texte or None}
+             "contexte_apres": d.get("afterTokenCount"), "resume": texte or None, **({"resume_chiffre": True} if e.get("chiffre") else {})}
     elif t in ("file_search", "web_search"):
         a = {"action": "recherche", "mots": d.get("pattern") or " | ".join(d.get("patterns") or []),
              "ou": "web" if t == "web_search" else d.get("path") or "", "resultats": len(d.get("results") or []), **a}
@@ -354,9 +453,11 @@ def _action(e, d, recus):
             a = {"action": "outil", "nom": nom.replace("mcp__", "").replace("__", " · "), **a, "caracteres": len(sortie)}
     else:
         return None
-    if recu:
-        a["caracteres_recus"] = recu.get("caracteres")
-        if recu.get("medias"):
+    if e.get("recu") is not None:
+        a["caracteres_recus"] = e["recu"]
+        if e.get("ensemble"):
+            a["actions_rendues_ensemble"] = e["ensemble"]
+        if e.get("medias"):
             if a["action"] == "lecture":
                 a.setdefault("media", "image")
             a.pop("caracteres", None)
@@ -373,18 +474,28 @@ def usage_tour(tour_agent):
     return max(0, u["inputTokens"] - relus), relus, u.get("outputTokens") or 0
 
 
+def fin_reelle(tour, appels):
+    """T3 arrondit à la seconde la fin des tours de Codex : la dernière réponse, comptée juste après, est bien du même tour."""
+    fin = tour.get("completedAt")
+    if fin and fin.endswith(".000Z"):
+        apres = min((a["quand"] for a in appels if a["quand"] > fin), default=None)
+        if apres and secondes(fin, apres) < 5:
+            return apres
+    return fin
+
+
 def usage_appels(appels, debut=None, fin=None):
     dedans = [a for a in appels if (not debut or a["quand"] >= debut) and (not fin or a["quand"] <= fin)]
     return tuple(sum(a[k] for a in dedans) for k in ("lus", "relus", "ecrits")) if dedans else None
 
 
-def actions(chat, elements, bruts, recus, appels, tours, tours_agent):
+def actions(chat, elements, bruts, appels, tours, tours_agent):
     """Toutes les lignes du journal pour un fil, dans l'ordre."""
     lignes, dernieres = [], []
     numeros = {d["id"]: d.get("ordinal") for d in tours}
     for e in elements:
         d = bruts.get(e["id"])
-        a = _action(e, d, recus) if d else None
+        a = _action(e, d) if d else None
         if not a:
             continue
         lignes.append({"quand": e["quand"], "chat": chat, "repere": e["ref"], "tour": numeros.get(d.get("runId")), **a})
@@ -407,14 +518,14 @@ def actions(chat, elements, bruts, recus, appels, tours, tours_agent):
         if e["genre"] == "utilisateur" and bruts.get(e["id"]):
             demandes.setdefault(bruts[e["id"]].get("runId"), e)
     for d in tours:
-        debut, fin = d.get("startedAt") or d.get("requestedAt"), d.get("completedAt")
+        debut, fin = d.get("startedAt") or d.get("requestedAt"), fin_reelle(d, appels)
         demande = demandes.get(d["id"])
         lignes.append({"quand": debut, "chat": chat, "action": "début du tour", "tour": d.get("ordinal"),
                        "demande": demande["texte"] if demande else None, "repere": demande["ref"] if demande else None})
         if not fin:
             continue
         jetons = next((usage_tour(x) for x in tours_agent if usage_tour(x) and debut <= (x.get("startedAt") or "") <= fin), None)
-        source = "T3" if jetons else "journal de Claude"
+        source = "T3" if jetons else "journal de l'agent"
         jetons = jetons or usage_appels(appels, debut, fin)
         lignes.append({"quand": fin, "chat": chat, "action": "fin du tour", "tour": d.get("ordinal"),
                        "statut": {"completed": "terminé", "interrupted": "interrompu", "failed": "planté"}.get(d.get("status"), d.get("status")),
@@ -432,7 +543,8 @@ def _taille(a):
         return ""
     texte, recu = f"{nombre(a['caracteres'])} caractères", a.get("caracteres_recus")
     if recu is not None and recu < a["caracteres"] * 0.9:
-        texte += f", mais l'IA n'en a reçu que {nombre(recu)}"
+        n = a.get("actions_rendues_ensemble")
+        texte += f", mais l'IA n'en a reçu que {nombre(recu)}" + (f" environ ({n} actions rendues ensemble, puis coupées)" if n else "")
     return texte
 
 
@@ -472,7 +584,8 @@ def _ligne(a):
             + [f"a cherché {_recherche(x)}" for x in a["recherches"]]
     elif t == "compactage":
         tete = f"Compactage : contexte de {nombre(a['contexte_avant'])} à {nombre(a['contexte_apres'])} jetons"
-        details = [temps, f"résumé gardé : {nombre(a['resume_caracteres'])} caractères, dans `{a['resume_fichier']}`"
+        garde = "résumé chiffré par Codex, messages gardés" if a.get("resume_chiffre") else "résumé gardé"
+        details = [temps, f"{garde} : {nombre(a['resume_caracteres'])} caractères, dans `{a['resume_fichier']}`"
                    if a.get("resume_fichier") else "résumé non disponible"]
     elif t == "jetons":
         tete = _jetons(a)[0].upper() + _jetons(a)[1:]
@@ -498,9 +611,9 @@ def rediger(titre, chats, lignes, avertissement=""):
          "Ce journal est fait de l'extérieur, après coup : rien n'a été ajouté au contexte de l'IA.", "",
          "Entre crochets, le chat qui a agi (et le repère de l'étape dans son déroulé) :", ""]
     l += [f"- `{k}` : {v}" for k, v in chats.items()]
-    l += ["", "- **Caractères** : la taille de ce que l'action a renvoyé. Claude coupe les sorties trop longues : quand l'IA "
+    l += ["", "- **Caractères** : la taille de ce que l'action a renvoyé. Les sorties trop longues sont coupées : quand l'IA "
           "en a reçu nettement moins, c'est écrit.",
-          "- **Jetons** : une ligne par réponse de l'IA (Claude seulement), et le total à chaque fin de tour. « Lus » = nouveaux, "
+          "- **Jetons** : une ligne par réponse de l'IA, et le total à chaque fin de tour. « Lus » = nouveaux, "
           "« relus du cache » = déjà envoyés avant et refacturés moins cher.",
           "- **a lu / a cherché** sous une commande : déduit du texte de la commande (`cat`, `sed`, `grep`…). Les fichiers "
           "désignés par une variable n'y sont pas, et le nombre de résultats n'est donné que si la commande ne fait que chercher.", ""]

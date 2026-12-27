@@ -1,9 +1,9 @@
 """Prépare une copie des conversations de ce PC, à importer dans T3 Chat Saver sur un autre.
 
-    python transfert.py <dossier>
+    python transfert.py <dossier> [--t3]        (--t3 : sans les conversations de Claude Desktop)
 
-Rien n'est modifié ici : tout est lu, puis écrit dans « <dossier>/T3 Chat Saver - <nom du PC> ». Des journaux de Claude, on ne
-garde que les messages et les actions (T3 Code et Claude Desktop) : ni clés, ni réglages, ni identifiants de connexion.
+Rien n'est modifié ici : tout est lu, puis écrit dans « <dossier>/T3 Chat Saver - <nom du PC> ». Des journaux de Claude, de Codex
+et d'Antigravity, on ne garde que les messages et les actions : ni clés, ni réglages, ni identifiants de connexion.
 Ce fichier se suffit à lui-même : on peut le lancer sur un PC où l'appli n'est pas installée.
 """
 import json
@@ -20,6 +20,7 @@ from pathlib import Path
 
 T3 = Path.home() / ".t3" / "userdata"
 SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 UTILES = (b'"type":"assistant"', b'"type":"user"', b'"type":"queued_command"', b'"subtype":"compact_boundary"', b'"type":"custom-title"')
 # Seules ces tables de T3 sont copiées : la base contient aussi des codes d'appairage et des sessions de connexion.
 PROJ = "orchestration_v2_projection_"
@@ -46,6 +47,56 @@ def origine(fichier):
             if n > 2000:
                 return "inconnue"
     return None
+
+
+def journaux_codex(dossier):
+    """Identifiant de session -> journal de Codex, sessions archivées comprises."""
+    trouves = [*Path(dossier).glob("sessions/**/rollout-*.jsonl"), *Path(dossier).glob("archived_sessions/**/rollout-*.jsonl")]
+    return {f.stem[-36:]: f for f in trouves}
+
+
+def journaux_antigravity(t3):
+    """Identifiant de conversation -> journal qu'Antigravity tient quand T3 le lance."""
+    return {**{f.stem: f for f in Path(t3).glob("antigravity/*.jsonl")},  # rangement d'une copie
+            **{f.parents[2].name: f for f in
+               Path(t3).glob("providers/antigravity/*/antigravity-acp/brain/*/.system_generated/logs/transcript_full.jsonl")}}
+
+
+def abreger(x):
+    """Retire les contenus chiffrés et les images, illisibles et lourds : seule leur taille reste."""
+    if isinstance(x, list):
+        return [abreger(y) for y in x]
+    if isinstance(x, dict):
+        lourd = lambda k, v: isinstance(v, str) and (k == "encrypted_content" or v.startswith("data:")) and not re.fullmatch(r"<\d+ caractères>", v)
+        return {k: f"<{len(v)} caractères>" if lourd(k, v) else abreger(v) for k, v in x.items()}
+    return x
+
+
+def alleger_codex(ligne):
+    """Ligne d'un journal de Codex réduite à ce qui sert ici, None si elle ne sert pas (consignes, compte, contenus déjà dans T3)."""
+    try:
+        d = json.loads(ligne)
+        p, genre = d.get("payload") or {}, d.get("type")
+        sorte = p.get("type")
+        if genre == "session_meta":
+            p = {k: p[k] for k in ("id", "forked_from_id", "parent_thread_id", "timestamp") if k in p}
+        elif genre == "turn_context":
+            p = {k: p[k] for k in ("turn_id", "model", "effort") if k in p}
+        elif genre == "compacted":
+            suite = [x for x in p.get("replacement_history") or [] if x.get("type") != "additional_tools" and x.get("role") not in ("developer", "system")]
+            p = {"message": p.get("message"), "replacement_history": abreger(suite)}
+        elif genre == "event_msg" and sorte == "token_count":
+            p = {"type": sorte, "info": p.get("info")}
+        elif genre == "event_msg" and sorte == "item_completed":
+            garde = {k: v for k, v in (p.get("item") or {}).items() if k in ("id", "type", "status", "exit_code", "tool", "kind")}
+            p = {**{k: v for k, v in p.items() if k != "item"}, "item": garde}
+        elif genre == "response_item" and sorte in ("function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output"):
+            p = abreger(p)
+        else:
+            return None
+        return (json.dumps({**d, "payload": p}, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    except (ValueError, AttributeError, TypeError):
+        return None
 
 
 def lire_seule(base):
@@ -79,9 +130,17 @@ def poser(cible, ecrire, date=None):
     os.replace(tmp, cible)
 
 
-def exporter(dossier, t3=T3, sessions=SESSIONS, fiches=None, avance=lambda texte: None):
+def copier_neuf(source, cible, ecrire):
+    """Ne refait pas ce qu'une copie précédente a déjà pris."""
+    date = source.stat().st_mtime_ns
+    if not cible.exists() or abs(cible.stat().st_mtime_ns - date) >= 2_000_000_000:
+        poser(cible, ecrire, date)
+
+
+def exporter(dossier, t3=T3, sessions=SESSIONS, fiches=None, avance=lambda texte: None, codex=CODEX, origines=ORIGINES):
     nom = re.sub(r"[^\w .-]", "", os.environ.get("COMPUTERNAME") or "PC")
-    racine, bilan = Path(dossier) / f"T3 Chat Saver - {nom}", {"pc": nom, "t3": 0, "sessions": 0, "sous_agents": 0, "ignorees": {}, "octets": 0}
+    racine, bilan = Path(dossier) / f"T3 Chat Saver - {nom}", {"pc": nom, "t3": 0, "sessions": 0, "sous_agents": 0, "ignorees": {}, "octets": 0,
+                                                                    "codex": 0, "antigravity": 0}
     base = Path(t3) / "statev2.sqlite"
     if base.exists():
         avance("Copie de la base de T3")
@@ -89,6 +148,21 @@ def exporter(dossier, t3=T3, sessions=SESSIONS, fiches=None, avance=lambda texte
             copie = Path(t) / "t3.sqlite"
             bilan["t3"] = copier_t3(base, copie)
             poser(racine / "t3.sqlite", lambda tmp: shutil.copyfile(copie, tmp))
+            with closing(sqlite3.connect(copie)) as c:  # seulement les sessions lancées par T3
+                liens = [json.loads(r[0]) for r in c.execute(f"select payload_json from {PROJ}provider_threads")]
+        ids = {(d.get("driver"), (d.get("nativeThreadRef") or {}).get("nativeId")) for d in liens}
+        for ident, source in journaux_codex(codex).items():
+            if ("codex", ident) in ids:
+                def filtrer(tmp):
+                    with open(source, "rb") as s, open(tmp, "wb") as sortie:
+                        sortie.writelines(x for x in map(alleger_codex, s) if x)
+                copier_neuf(source, racine / "codex" / "sessions" / source.name, filtrer)
+                bilan["codex"] += 1
+                avance(f"Session Codex {bilan['codex']}")
+        for ident, source in journaux_antigravity(t3).items():
+            if ("antigravity", ident) in ids:
+                copier_neuf(source, racine / "antigravity" / f"{ident}.jsonl", lambda tmp: shutil.copyfile(source, tmp))
+                bilan["antigravity"] += 1
         for f in (Path(t3) / "attachments").glob("*"):
             cible = racine / "attachments" / f.name
             if f.is_file() and not cible.exists():
@@ -96,7 +170,7 @@ def exporter(dossier, t3=T3, sessions=SESSIONS, fiches=None, avance=lambda texte
 
     for f in sorted(Path(sessions).glob("*/*.jsonl")):
         qui = origine(f)
-        if qui not in ORIGINES:
+        if qui not in origines:
             bilan["ignorees"][str(qui)] = bilan["ignorees"].get(str(qui), 0) + 1
             continue
         bilan["sessions"] += 1
@@ -104,14 +178,11 @@ def exporter(dossier, t3=T3, sessions=SESSIONS, fiches=None, avance=lambda texte
         agents = sorted((f.with_suffix("") / "subagents").glob("agent-*"))
         bilan["sous_agents"] += sum(a.suffix == ".jsonl" for a in agents)
         for source in [f, *agents]:
-            cible, date = racine / "projects" / source.relative_to(sessions), source.stat().st_mtime_ns
-            if cible.exists() and abs(cible.stat().st_mtime_ns - date) < 2_000_000_000:
-                continue
-
             def filtrer(tmp):
                 with open(source, "rb") as s, open(tmp, "wb") as c:
                     c.writelines(x for x in s if x.endswith(b"\n") and any(u in x for u in UTILES))
-            poser(cible, filtrer if source.suffix == ".jsonl" else lambda tmp: shutil.copyfile(source, tmp), date)
+            copier_neuf(source, racine / "projects" / source.relative_to(sessions),
+                        filtrer if source.suffix == ".jsonl" else lambda tmp: shutil.copyfile(source, tmp))
 
     titres = []
     for d in dossiers_fiches() if fiches is None else fiches:
@@ -135,8 +206,10 @@ def trouver(dossier):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    choix = [x for x in sys.argv[1:] if x != "--t3"]
+    if len(choix) != 1:
         sys.exit(__doc__)
-    ou, resultat = exporter(sys.argv[1])
+    seul = "--t3" in sys.argv
+    ou, resultat = exporter(choix[0], fiches=[] if seul else None, origines={"t3-code"} if seul else ORIGINES)
     print(ou)
     print(json.dumps(resultat, ensure_ascii=False))

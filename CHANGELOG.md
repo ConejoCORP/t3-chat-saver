@@ -1,5 +1,12 @@
 # Nouveautés
 
+## 1.5.0
+
+- **Codex et Antigravity** : comme pour Claude, l'appli lit aussi le journal que ces agents gardent sur le PC quand T3 les lance. L'export a donc leurs jetons à chaque réponse.
+- **Compactages de Codex** : taille du contexte avant et après, et les messages gardés mot pour mot. Le résumé lui-même est chiffré par Codex, donc illisible.
+- **Ce que l'IA a vraiment reçu** est aussi mesuré pour Codex, quand une sortie a été coupée avant de lui arriver.
+- Les longues sorties d'Antigravity, dont T3 ne garde que la fin, sont complétées.
+
 ## 1.4.1
 
 - Le déroulé d'un sous-agent Claude ne reprend plus les messages de la conversation principale.

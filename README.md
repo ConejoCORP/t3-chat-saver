@@ -27,7 +27,7 @@ Chaque dossier contient un bilan, la conversation complète, celles des sous-age
 
 ## Confidentialité
 
-Tout reste sur ton PC et dans le dossier que tu choisis. L'appli ne contacte que GitHub, pour chercher ses mises à jour. Elle lit les données de T3 Code et les sessions de Claude sans les modifier. Le côté Claude est coupé tant que tu ne l'actives pas.
+Tout reste sur ton PC et dans le dossier que tu choisis. L'appli ne contacte que GitHub, pour chercher ses mises à jour. Elle lit les données de T3 Code et les sessions de Claude, Codex et Antigravity sans les modifier. Le côté Claude est coupé tant que tu ne l'actives pas.
 
 Côté Claude, seules les conversations de l'onglet Code sont enregistrées : les discussions normales restent sur les serveurs de Claude, pas sur ton PC.
 

@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.4.1"  # modifié par release.py
+VERSION = "1.5.0"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -148,9 +148,9 @@ class Capture:
     SUIVIS = {"title": "Titre", "runtimeMode": "Permissions", "interactionMode": "Mode",
               "branch": "Branche", "worktreePath": "Dossier de travail"}
 
-    def __init__(self, archive, source, sessions=journal.SESSIONS, fiches=None):
+    def __init__(self, archive, source, sessions=journal.SESSIONS, fiches=None, codex=journal.CODEX):
         self.archive, self.source = archive, source
-        self.sessions, self.presse = journal.Sessions(sessions), False
+        self.sessions, self.presse = journal.Sessions(sessions, codex, source.parent), False
         self.desktop = claude.Desktop(sessions, archive.chemin.parent / "images", fiches)
         self.complet = True
         self.erreurs = {}
@@ -251,7 +251,7 @@ class Capture:
                 for f in (copie / "attachments").iterdir():
                     if f.is_file() and f.name not in deja:
                         shutil.copyfile(f, joints / f.name)
-            sessions, total = journal.Sessions(copie / "projects"), 0
+            sessions, total = journal.Sessions(copie / "projects", copie / "codex", copie), 0
             while True:  # par petits lots, pour ne pas bloquer l'archive pendant toute la lecture
                 with closing(self.archive.ouvrir()) as c, c:
                     self._ecouter(c, sessions)
@@ -355,7 +355,7 @@ class Capture:
         return set(fils) | touches
 
     def _ecouter(self, c, copie=None):
-        """Mesures que T3 ne garde pas, prises dans les journaux de session de Claude."""
+        """Mesures que T3 ne garde pas, prises dans les journaux de session de Claude, Codex et Antigravity."""
         self.rev, avant = lire_meta(c, "rev", 0), lire_meta(c, "rev", 0)
         touches = (copie or self.sessions).passer(
             lambda genre: [d for _, d in entites(c, genre)], lambda cle: lire_meta(c, cle),
@@ -561,32 +561,62 @@ def normaliser(d):
     return e
 
 
+RENVOYE = ("Sortie", "Résultats", "Résultat")
+COUPEE = "[Earlier output truncated]"  # T3 n'a gardé que la fin
+
+
+def appliquer_recus(c, fil, natifs):
+    """Ce que l'IA a vraiment reçu de chaque action. Codex rend parfois plusieurs actions d'un coup : si le tout a été coupé,
+    la part de chacune est estimée d'après sa taille."""
+    affiche = lambda e: sum(len(t) for n, t in e["sections"] if n in RENVOYE)
+    for r, d in entites(c, "recu", fil):
+        e, ensemble = natifs.get(r["id"]), d.get("ensemble")
+        if not e:
+            continue
+        e.update(recu=d["caracteres"], medias=d.get("medias"))
+        if ensemble:
+            total = sum(affiche(natifs[i]) for i in ensemble if i in natifs)
+            e.update(recu=round(affiche(e) * min(1, d["caracteres"] / total)) if total else 0, ensemble=len(ensemble))
+
+
 def deroule(c, fil, bruts=None):
     """Tous les éléments d'un fil, dans l'ordre chronologique. `bruts` reçoit les données d'origine."""
-    lignes, vus = [], set()
-    recus = {r["id"]: d for r, d in entites(c, "recu", fil)}
+    lignes, vus, natifs = [], set(), {}
     resumes = [(r["rev"], d) for r, d in entites(c, "resume", fil)]
+    sorties = [d["texte"] for _, d in entites(c, "sortie", fil)]
     for r, d in entites(c, "element", fil):
+        quand, garde = d.get("startedAt") or d.get("updatedAt") or "", None
+        if d.get("type") == "compaction" and resumes and not d.get("summary"):
+            ecart = lambda x: abs(secondes(d.get("completedAt") or quand, x[1]["quand"]) or 0)
+            garde = min(resumes, key=ecart)
+            garde = garde if ecart(garde) < 120 else None
+            if garde and not d.get("beforeTokenCount") and not d.get("afterTokenCount"):
+                d = {**d, "beforeTokenCount": garde[1].get("avant"), "afterTokenCount": garde[1].get("apres")}
+        elif sorties and isinstance(d.get("output"), str) and d["output"].startswith(COUPEE):
+            fin = d["output"][len(COUPEE):].strip()[-400:]
+            entieres = {x for x in sorties if x.rstrip().endswith(fin)}
+            if fin and len(entieres) == 1:
+                d = {**d, "output": entieres.pop()}
         e = normaliser(d)
-        quand = d.get("startedAt") or d.get("updatedAt") or ""
         e.update(id=r["id"], rev=r["rev"], quand=quand, statut=d.get("status"), retire=bool(r["supprime"]),
                  imbrique=bool(d.get("parentItemId")), tri=(quand, d.get("ordinal") or 0))
         if d.get("startedAt") and d.get("completedAt"):
             e["duree"] = secondes(d["startedAt"], d["completedAt"])
-        recu = recus.get((d.get("nativeItemRef") or {}).get("nativeId"))
-        if recu:
-            e["recu"] = recu["caracteres"]
-        if d.get("type") == "compaction" and resumes and not e["texte"]:
-            ecart = lambda x: abs(secondes(d.get("completedAt") or quand, x[1]["quand"]) or 0)
-            rev, proche = min(resumes, key=ecart)
-            if ecart((rev, proche)) < 120:
-                e["sections"].append(["Résumé gardé", proche["texte"]])
-                e["rev"] = max(e["rev"], rev)
+        natifs[(d.get("nativeItemRef") or {}).get("nativeId")] = e
+        if garde:
+            e["sections"].append(["Résumé gardé", garde[1]["texte"]])
+            e.update(rev=max(e["rev"], garde[0]), chiffre=garde[1].get("chiffre"))
         if bruts is not None:
             bruts[r["id"]] = d
         lignes.append(e)
         vus.add(d.get("messageId"))
         vus.add(urllib.parse.unquote(r["id"].removeprefix("turn-item:message:")))
+
+    appliquer_recus(c, fil, natifs)
+    for r, d in entites(c, "annonce", fil):
+        lignes.append({"id": "s:" + r["id"], "rev": r["rev"], "quand": d["quand"], "genre": "systeme", "titre": "Message automatique reçu par l'agent",
+                       "texte": d["texte"], "sections": [], "lien": None, "statut": None, "retire": False, "imbrique": False,
+                       "tri": (d["quand"], -1)})
 
     # Messages en file d'attente, pas encore transformés en éléments.
     for r, d in entites(c, "message", fil):
@@ -618,10 +648,10 @@ def deroule(c, fil, bruts=None):
 
 
 def jetons(c, fil):
-    """Total du fil. Quand T3 n'a pas compté un tour (interrompu, en cours), on additionne les appels de Claude."""
+    """Total du fil. Quand T3 n'a pas compté un tour (interrompu, en cours), on additionne les appels de l'agent."""
     appels, tours = [d for _, d in entites(c, "appel", fil)], [d for _, d in entites(c, "tour_agent", fil)]
     if tours:
-        usages = [journal.usage_tour(d) or journal.usage_appels(appels, d.get("startedAt"), d.get("completedAt")) for d in tours]
+        usages = [journal.usage_tour(d) or journal.usage_appels(appels, d.get("startedAt"), journal.fin_reelle(d, appels)) for d in tours]
     else:
         usages = [journal.usage_appels(appels)]
     lus, relus, ecrits = (sum(u[k] for u in usages if u) for k in range(3))
@@ -634,7 +664,7 @@ def poids(e):
     """Caractères renvoyés à l'agent par cette étape."""
     if e.get("recu") is not None:
         return e["recu"]
-    return sum(len(t) for n, t in e["sections"] if n in ("Sortie", "Résultats", "Résultat"))
+    return sum(len(t) for n, t in e["sections"] if n in RENVOYE)
 
 
 def mesurer(c, fil):
@@ -784,7 +814,7 @@ def dossier_existant(base, conv, connus=None):
 
 class Documents:
     LIGNES_MAX, CARS_MAX = 40, 4000
-    FORMAT = 1  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
+    FORMAT = 2  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
 
     def __init__(self, archive, dossier):
         self.archive, self.dossier = archive, dossier
@@ -812,7 +842,6 @@ class Documents:
                         e["ref"] = f"{'S%d' % n if n else 'P'}-{k:03d}"
                     un = lambda genre: [d for _, d in entites(c, genre, info["id"])]
                     lignes += journal.actions(f"S{n}" if n else "P", fils[info["id"]], bruts,
-                                              {r["id"]: d for r, d in entites(c, "recu", info["id"])},
                                               un("appel"), un("tour"), un("tour_agent"))
                 self._journal(conv, infos, lignes, dossier)
                 ecrire_si_change(dossier / "A-LIRE-EN-PREMIER.md", bilan(conv, fils, noms, mesures))
@@ -949,7 +978,7 @@ class Application:
         self._viser(opts.destination if choisie is None else choisie)
         self.choix = threading.Lock()
         self.capture = Capture(self.archive, Path(opts.source), getattr(opts, "sessions", None) or journal.SESSIONS,
-                               getattr(opts, "fiches", None))
+                               getattr(opts, "fiches", None), getattr(opts, "codex", None) or journal.CODEX)
         self.documents = Documents(self.archive, Path(opts.donnees) / "conversations")
         self.envoi = {"en_cours": False, "message": "", "ok": None, "fait": 0, "total": 0}
         self.verrou_envoi = threading.Lock()

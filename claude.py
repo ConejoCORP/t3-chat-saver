@@ -323,7 +323,7 @@ class Desktop:
                         except (ValueError, KeyError, TypeError, AttributeError) as e:
                             log.warning("ligne de session Claude ignorée (%s) : %r", f.name, e)
                             continue
-                        for genre, ident, donnees in journal.extraire(ligne):
+                        for genre, ident, donnees in journal.mesures(journal.extraire, ligne, {}):
                             if genre != "resume":
                                 noter(genre, ident, fil, donnees)
         if silence and etat["lu"] >= taille:  # plus rien depuis longtemps : le programme a été fermé en plein travail
