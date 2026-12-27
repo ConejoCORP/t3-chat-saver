@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.3.0"  # modifié par release.py
+VERSION = "1.4.0"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -419,7 +419,7 @@ def conversations(c):
         conv["sous"].sort(key=lambda x: x["cree"] or "")
         conv["rev_totale"] = max([conv["rev"]] + [x["rev"] for x in conv["sous"]])
         conv["derniere"] = max([conv["maj"] or ""] + [x["maj"] or "" for x in conv["sous"]])
-        conv["base"] = "" if conv["cote"] == "t3" else COTES[conv["cote"]]  # les conversations T3 gardent leur place
+        conv["base"] = COTES[conv["cote"]]  # un dossier par logiciel
         conv["dossier"] = f"{nom_fichier(conv['projet'])}/{heure(conv['cree'], '%Y-%m-%d')} {nom_fichier(conv['titre'])} ({court(conv['id'])})"
         envoi = lire_meta(c, "envoi:" + conv["id"])
         conv["envoi"] = envoi and {"date": envoi["date"], "a_jour": envoi["rev"] >= conv["rev_totale"]}
@@ -739,15 +739,15 @@ def ecrire_si_change(chemin, contenu):
 
 
 def dossier_existant(base, conv):
-    """Retrouve <projet>/<conversation>, même si l'un des deux a changé de nom, et le range au bon endroit."""
-    base, ident = base / conv["base"], conv["id"]
-    cible = base / conv["dossier"]
+    """Retrouve <logiciel>/<projet>/<conversation>, même si un nom a changé, et le range au bon endroit.
+    Avant la 1.4, les conversations T3 étaient directement dans <projet>/<conversation>."""
+    ident, cible = conv["id"], base / conv["base"] / conv["dossier"]
     if cible.exists() or not base.is_dir():
         return cible
-    for ancien in base.glob("*/*"):
+    for ancien in [*(base / conv["base"]).glob("*/*"), *base.glob("*/*")]:
         if ancien.is_dir() and ancien.name.endswith(f"({court(ident)})"):
             try:
-                cible.parent.mkdir(exist_ok=True)
+                cible.parent.mkdir(parents=True, exist_ok=True)
                 ancien.rename(cible)
             except OSError:
                 return ancien  # un fichier est ouvert : on garde l'ancien emplacement
@@ -905,8 +905,9 @@ def copier_dossier(source, cible):
 
 
 def creneau(instant, heure):
-    """Dernier passage de l'heure d'envoi automatique, aujourd'hui ou hier."""
-    c = instant.replace(hour=heure, minute=0, second=0, microsecond=0)
+    """Dernier passage de l'heure d'envoi automatique (« HH:MM »), aujourd'hui ou hier."""
+    h, m = map(int, heure.split(":"))
+    c = instant.replace(hour=h, minute=m, second=0, microsecond=0)
     return (c if c <= instant else c - timedelta(days=1)).isoformat()
 
 
@@ -925,7 +926,8 @@ class Application:
         self.rendus, self.imports = {}, {}
         self.a_importer, self.transfert = None, {"en_cours": False, "ok": None, "message": ""}
         self.redemarrage, self.lancement = False, maintenant()
-        self.heure_envoi, self.prochain_controle = getattr(opts, "heure_envoi", 3), 0
+        self.heure_envoi, self.prochain_controle = self.lire("heure_envoi") or f"{getattr(opts, 'heure_envoi', 3):02d}:00", 0
+        self.envoi_actif = self.lire("envoi_actif") is not False
         self.maj = maj.MisesAJour(ICI, os.environ.get("T3SAVER_VERSION") or VERSION, self.lire, self.noter, self.redemarrer)
 
     def lire(self, cle):
@@ -956,6 +958,23 @@ class Application:
         self._viser(chemin)
         self.envoi.update(ok=None, message="")
 
+    def changer_heure(self, heure):
+        """Nouvelle heure d'envoi automatique. Elle vaut à partir de son prochain passage : la régler ne déclenche pas d'envoi."""
+        ancien, fait = creneau(datetime.now(), self.heure_envoi), self.lire("nuit")
+        self.heure_envoi, self.prochain_controle = heure, 0
+        with closing(self.archive.ouvrir()) as c, c:
+            ecrire_meta(c, "heure_envoi", heure)
+            if fait is None or fait >= ancien:  # sinon un envoi manqué reste à rattraper
+                ecrire_meta(c, "nuit", creneau(datetime.now(), heure))
+
+    def activer_envoi(self, actif):
+        """Coupe ou relance l'envoi de chaque jour. « Tout envoyer » marche toujours à la main."""
+        self.envoi_actif, self.prochain_controle = actif, 0
+        with closing(self.archive.ouvrir()) as c, c:
+            ecrire_meta(c, "envoi_actif", actif)
+            if actif:  # reprend au prochain passage, sans envoi immédiat
+                ecrire_meta(c, "nuit", creneau(datetime.now(), self.heure_envoi))
+
     def choisir_destination(self):
         if self.choix.acquire(blocking=False):  # une seule fenêtre de choix à la fois
             try:
@@ -973,12 +992,12 @@ class Application:
         self.arret.set()
 
     def envoi_de_nuit(self):
-        """Chaque nuit, envoie ce qui a changé. Un passage manqué (PC éteint ou en veille) est rattrapé."""
-        if not self.destination or time.monotonic() < self.prochain_controle:
+        """Chaque jour à l'heure choisie, envoie ce qui a changé. Un passage manqué (PC éteint ou en veille) est rattrapé."""
+        if not self.destination or not self.envoi_actif or time.monotonic() < self.prochain_controle:
             return
         self.prochain_controle = time.monotonic() + 30
         attendu, fait = creneau(datetime.now(), self.heure_envoi), self.lire("nuit")
-        if fait is None:  # tout premier lancement : on commence à la prochaine nuit
+        if fait is None:  # tout premier lancement : on commence au prochain passage
             self.noter("nuit", attendu)
         elif fait < attendu and self.envoyer(nuit=attendu):
             self.prochain_controle = time.monotonic() + 900  # si le dossier ne répond pas, on réessaie
@@ -1090,7 +1109,11 @@ class Application:
                 self.capture_a_jour()
             except Exception:
                 log.exception("capture avant envoi")
-            convs = [x for x in self.conversations() if ident in (None, x["id"])
+            toutes = self.conversations()
+            for x in toutes:
+                if x["envoi"]:  # range aussi celles qui n'ont rien de nouveau à envoyer
+                    dossier_existant(destination, x)
+            convs = [x for x in toutes if ident in (None, x["id"])
                      and not (nuit and x["envoi"] and x["envoi"]["a_jour"])]
             self.envoi["total"] = len(convs)
             fichiers, echecs = 0, []
@@ -1110,7 +1133,7 @@ class Application:
             else:
                 n = len(convs)
                 if nuit:
-                    self.noter("nuit", nuit)
+                    self.noter("nuit", max(nuit, self.lire("nuit") or ""))  # l'heure a pu changer pendant l'envoi
                 self.envoi.update(ok=True, message="Rien de nouveau à envoyer" if not n else f"{n} conversation{'s envoyées' if n > 1 else ' envoyée'}, "
                                                    f"{fichiers} fichier{'s' * (fichiers > 1)} mis à jour")
         except Exception as e:
@@ -1192,7 +1215,7 @@ def requetes(app, port):
                 if url.path == "/api/etat":
                     return self.repondre({
                         "app": MARQUE, "lancement": app.lancement, "version": app.maj.version, "maj": app.maj.info, "maj_message": app.maj.message,
-                        "heure_envoi": app.heure_envoi, "erreur": app.capture.erreur, "cotes": app.cotes(), "transfert": app.transfert, "derniere": app.capture.derniere,
+                        "heure_envoi": app.heure_envoi, "envoi_actif": app.envoi_actif, "erreur": app.capture.erreur, "cotes": app.cotes(), "transfert": app.transfert, "derniere": app.capture.derniere,
                         "destination": str(app.destination or ""), "nas": app.nas, "racine": str(ICI), "envoi": app.envoi, "conversations": app.conversations()})
                 if url.path == "/api/fil":
                     return self.repondre(self.fil(q["id"], int(q.get("depuis", 0))))
@@ -1245,6 +1268,12 @@ def requetes(app, port):
                 return self.repondre({"ok": True})
             if self.path == "/api/reimporter" and corps.get("cote") in COTES:
                 app.reimporter(corps["cote"])
+                return self.repondre({"ok": True})
+            if self.path == "/api/heure" and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(corps.get("heure"))):
+                app.changer_heure(corps["heure"])
+                return self.repondre({"ok": True})
+            if self.path == "/api/quotidien" and isinstance(corps.get("actif"), bool):
+                app.activer_envoi(corps["actif"])
                 return self.repondre({"ok": True})
             if self.path == "/api/destination" and corps.get("action") in ("choisir", "retirer"):
                 action = app.choisir_destination if corps["action"] == "choisir" else lambda: app.changer_destination(None)

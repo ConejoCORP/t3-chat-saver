@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 1.4.0
+
+- **Deux dossiers séparés** à l'arrivée : « T3 Code » et « Claude Desktop ». Les conversations T3 déjà envoyées y sont déplacées au prochain envoi.
+- **Dossier et heure d'envoi** se règlent en bas de l'appli. Un interrupteur coupe l'envoi de chaque jour.
+
 ## 1.3.0
 
 - **Autre ordi** : prépare une copie des conversations d'un ordi, puis importe-la sur un autre. Aucun code de connexion n'est copié, et réimporter ne crée pas de doublon.

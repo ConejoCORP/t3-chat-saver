@@ -8,7 +8,7 @@ import unittest
 import zipfile
 from argparse import Namespace
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import journal
@@ -119,8 +119,8 @@ class Cas(Base):
         self.app.verrou_envoi.acquire()
         self.app._envoyer(None)
         self.assertTrue(self.app.envoi["ok"], self.app.envoi)
-        self.assertEqual([x.name for x in nas.iterdir()], ["Sans projet"])
-        dossiers = list(nas.glob("*/*"))
+        self.assertEqual([x.name for x in nas.iterdir()], ["T3 Code"])
+        dossiers = list(nas.glob("*/*/*"))
         self.assertEqual(len(dossiers), 1)
         self.assertTrue(dossiers[0].name.startswith("2026-01-01 Projet test ("))
         self.assertIn("réponse du sous-agent", next((dossiers[0] / "sous-agents").glob("*.md")).read_text("utf-8"))
@@ -133,9 +133,9 @@ class Cas(Base):
         self.elements()
         self.app.verrou_envoi.acquire()
         self.app._envoyer(None)
-        self.assertEqual([x.relative_to(nas).as_posix().split(" (")[0] for x in nas.glob("*/*")],
-                         ["Projet/2026-01-01 Nouveau nom"])
-        self.assertEqual([x.name for x in nas.iterdir()], ["Projet"])
+        self.assertEqual([x.relative_to(nas).as_posix().split(" (")[0] for x in nas.glob("*/*/*")],
+                         ["T3 Code/Projet/2026-01-01 Nouveau nom"])
+        self.assertEqual([x.name for x in (nas / "T3 Code").iterdir()], ["Projet"])
 
     def test_documents_sans_reecriture_inutile(self):
         ecrits = []
@@ -286,8 +286,47 @@ class Cas(Base):
             self.assertIn("autre ordi", t3save.avertir(c))
 
     def test_creneau_de_nuit(self):
-        self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 2, 59), 3), "2026-01-01T03:00:00")
-        self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 3, 0), 3), "2026-01-02T03:00:00")
+        self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 2, 59), "03:00"), "2026-01-01T03:00:00")
+        self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 3, 0), "03:00"), "2026-01-02T03:00:00")
+
+    def test_heure_choisie(self):
+        maintenant = datetime.now()
+        passee = f"{(maintenant - timedelta(minutes=2)):%H:%M}"
+        self.app.envoi_de_nuit()  # premier lancement : note le passage en cours
+        lances = []
+        self.app.envoyer = lambda nuit: lances.append(nuit) or True
+        self.app.changer_heure(passee)
+        self.app.envoi_de_nuit()
+        self.assertEqual(lances, [])  # régler l'heure ne déclenche rien
+        self.app.noter("nuit", "2020-01-01T03:00:00")
+        self.app.changer_heure("04:30")
+        self.app.envoi_de_nuit()
+        self.assertEqual(len(lances), 1)  # un envoi manqué reste à faire
+        relance = t3save.Application(Namespace(source=self.d / "t3.sqlite", donnees=self.d, destination=None, sessions=self.d))
+        self.assertEqual((relance.heure_envoi, relance.envoi_actif), ("04:30", True))
+        self.app.activer_envoi(False)
+        self.app.noter("nuit", "2020-01-01T03:00:00")
+        self.app.envoi_de_nuit()
+        self.assertEqual(len(lances), 1)  # coupé : rien ne part tout seul
+        self.app.activer_envoi(True)
+        self.app.envoi_de_nuit()
+        self.assertEqual(len(lances), 1)  # relancé : au prochain passage seulement
+
+    def test_un_dossier_par_logiciel(self):
+        self.t3.element("x", 1, type="assistant_message", text="a")
+        self.elements()
+        nas = self.d / "nas" / "saver"
+        conv = self.app.conversations()[0]
+        vieux = nas / conv["dossier"]
+        vieux.mkdir(parents=True)
+        (vieux / "note.txt").write_text("à garder", "utf-8")
+        with closing(self.app.archive.ouvrir()) as c, c:
+            t3save.ecrire_meta(c, "envoi:fil-a", {"date": "", "rev": conv["rev_totale"]})
+        self.app.capture_a_jour = lambda: None
+        self.app.verrou_envoi.acquire()
+        self.app._envoyer(None, "2020-01-01T03:00:00")  # rien de nouveau, mais l'ancien rangement est corrigé
+        self.assertEqual((nas / "T3 Code" / conv["dossier"] / "note.txt").read_text("utf-8"), "à garder")
+        self.assertEqual([x.name for x in nas.iterdir()], ["T3 Code"])
 
     def test_envoi_de_nuit(self):
         self.t3.element("x", 1, type="assistant_message", text="bonjour")

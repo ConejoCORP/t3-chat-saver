@@ -57,6 +57,13 @@ aside { border-right: 1px solid var(--trait); display: flex; flex-direction: col
 .jauge i { display: block; height: 100%; background: var(--encre); transition: width .3s; }
 .pied p { font-size: 12px; color: var(--doux); margin: 8px 2px 0; overflow-wrap: anywhere; }
 .pied p.ko { color: var(--alerte); }
+.reglage { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--doux); }
+.pied #ou { display: flex; color: var(--encre); margin-top: 3px; white-space: nowrap; }
+#ou span { overflow: hidden; text-overflow: ellipsis; white-space: pre; } #ou span:first-child { flex: 0 1 auto; min-width: 0; } #ou span:last-child { flex: none; max-width: calc(100% - 3.2em); } #ou span[hidden] + span { max-width: 100%; }
+.reglage .inter { position: relative; top: 0; right: 0; flex: none; } .reglage label { flex: 1; } #heure:disabled { opacity: .45; }
+.petit, #heure { background: none; border: 1px solid var(--trait); border-radius: 6px; padding: 3px 9px; font: inherit; font-size: 12px; color: var(--encre); color-scheme: dark; }
+.petit:hover, #heure:hover { border-color: var(--doux); }
+.pied p .lien { text-decoration: underline; text-underline-offset: 3px; }
 .liens { display: flex; justify-content: space-between; gap: 10px; margin: 9px 2px 0; }
 .lien { background: none; border: 0; padding: 0; color: var(--doux); font-size: 12px; text-align: left; }
 .lien:hover { color: var(--encre); text-decoration: underline; text-underline-offset: 3px; }
@@ -218,10 +225,11 @@ dialog p.ko { color: var(--alerte); } dialog h2 { font-size: 17px; font-weight: 
     <button class="nas" id="tout">Tout envoyer</button>
     <div class="jauge" id="jauge" hidden><i></i></div>
     <p id="retour" role="status"></p>
-    <p id="nuit"></p>
-    <div class="liens" id="reglages" hidden>
-      <button class="lien" id="changer">Changer de dossier</button>
-      <button class="lien" id="retirer" title="Les copies déjà envoyées ne sont pas effacées">Ne plus envoyer</button>
+    <div id="reglages" hidden>
+      <div class="reglage"><span>Dossier d'envoi</span><button class="petit" id="changer">Changer</button></div>
+      <p id="ou"><span></span><span></span></p>
+      <div class="reglage"><label for="heure">Envoi chaque jour à</label><input type="time" id="heure" required><button class="inter" id="quotidien" role="switch" aria-label="Envoyer chaque jour"></button></div>
+      <p>T3 Code et Claude Desktop y ont chacun leur dossier. <button class="lien" id="retirer" title="Les copies déjà envoyées ne sont pas effacées">Retirer le dossier</button></p>
     </div>
     <div class="liens">
       <button class="lien" id="version" title="Chercher une mise à jour"></button>
@@ -723,7 +731,11 @@ async function tour() {
     $("exporter").disabled = $("importer").disabled = t.en_cours;
     $("autre").textContent = t.en_cours ? "Copie en cours…" : "Autre ordi";
     vers = e.destination;
-    $("nuit").textContent = vers ? `Envoi automatique chaque nuit à ${e.heure_envoi} h` : "";
+    const coupe = vers.lastIndexOf("\\", vers.lastIndexOf("\\") - 1);  // les deux derniers dossiers restent lisibles
+    $("ou").title = vers; $("ou").firstChild.textContent = coupe > 2 ? vers.slice(0, coupe) : ""; $("ou").lastChild.textContent = coupe > 2 ? vers.slice(coupe) : vers;
+    $("ou").firstChild.hidden = coupe <= 2;
+    $("quotidien").setAttribute("aria-checked", e.envoi_actif); $("heure").disabled = !e.envoi_actif;
+    if (document.activeElement !== $("heure") && !heureEnvoi) $("heure").value = e.heure_envoi;
     convs = e.conversations; cotes = e.cotes;
     const suivis = Object.values(cotes).filter(c => c.actif && c.present);
     $("voyant").className = "point " + (e.erreur ? "ko" : !suivis.length ? "off" : convs.some(c => c.actif || c.sous.some(s => s.actif)) ? "vit" : "");
@@ -734,7 +746,8 @@ async function tour() {
     $("jauge").hidden = !v.en_cours;
     $("jauge").firstChild.style.width = v.total ? `${100 * v.fait / v.total}%` : "5%";
     r.className = v.ok === false ? "ko" : "";
-    r.textContent = v.en_cours ? `Envoi : ${v.message}` : v.message || (vers ? `Vers ${vers}` : "Tout est gardé sur ce PC. Choisis un dossier (NAS, cloud, disque) pour en avoir une copie, mise à jour chaque nuit.");
+    r.textContent = v.en_cours ? `Envoi : ${v.message}` : v.message || (vers ? "" : "Tout est gardé sur ce PC. Choisis un dossier (NAS, cloud, disque) pour en avoir une copie, mise à jour chaque jour à l'heure que tu veux.");
+    r.hidden = !r.textContent;
     $("tout").textContent = vers ? (e.nas ? "Tout envoyer sur le NAS" : "Tout envoyer") : "Choisir un dossier d'envoi";
     $("envoyer").textContent = e.nas ? "Envoyer sur le NAS" : "Envoyer";
     $("envoyer").hidden = $("reglages").hidden = !vers;
@@ -748,6 +761,17 @@ const dossier = action => api("/api/destination", { action }).catch(panne);
 $("tout").onclick = () => vers ? envoyer(null) : dossier("choisir");
 $("changer").onclick = () => dossier("choisir");
 $("retirer").onclick = () => dossier("retirer");
+$("quotidien").onclick = () => {
+  const actif = $("quotidien").getAttribute("aria-checked") !== "true";
+  $("quotidien").setAttribute("aria-checked", actif); $("heure").disabled = !actif;
+  api("/api/quotidien", { actif }).catch(panne);
+};
+let heureEnvoi = 0;  // enregistrée une fois la saisie finie
+$("heure").onchange = () => {
+  clearTimeout(heureEnvoi);
+  const heure = $("heure").value;
+  heureEnvoi = heure ? setTimeout(() => api("/api/heure", { heure }).catch(panne).finally(() => { heureEnvoi = 0; }), 600) : 0;
+};
 $("envoyer").onclick = () => envoyer(trouver(choisi)[1].id);
 $("dossier").onclick = () => api("/api/ouvrir", { id: trouver(choisi)[1].id }).catch(panne);
 $("quitter").onclick = () => { if (confirm("Arrêter la capture ? Relance l'icône du bureau pour la reprendre.")) api("/api/quitter", {}).then(() => { arrete = true; panne(); }); };
