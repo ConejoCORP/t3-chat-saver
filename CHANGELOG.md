@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.2.0
+
+- **Côté Claude Desktop** : en plus de T3 Code, l'appli archive les conversations de l'onglet Code de Claude. Chaque côté a son interrupteur.
+- **Résumé et frise** en haut de chaque conversation : les demandes, où ça en est, ce qui a pris du temps, et une piste par type d'étape. Un clic dans la frise amène au bon moment.
+- **Réimporter l'existant** : récupère les conversations d'avant. Un avertissement, visible aussi par l'IA qui lit le dossier, dit qu'il peut manquer des infos.
+
 ## 1.1.0
 
 Première version publique.

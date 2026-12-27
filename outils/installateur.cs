@@ -126,7 +126,7 @@ public static class Setup
         r.Arguments = "\"" + Path.Combine(dossier, "t3save.py") + "\"" + (reduit ? " --reduite" : "");
         r.WorkingDirectory = dossier;
         r.IconLocation = Path.Combine(dossier, "icone.ico");
-        r.Description = "Suivre et sauvegarder les conversations de T3 Code";
+        r.Description = "Suivre et sauvegarder les conversations de T3 Code et Claude Desktop";
         r.Save();
     }
 
@@ -232,7 +232,7 @@ public class Fenetre : Form
         using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("icone.png")) logo.Image = new Bitmap(s);
         var titre = new Label { Text = Setup.Nom, Font = new Font("Segoe UI Semibold", 15f), Bounds = new Rectangle(88, 23, 320, 32) };
         var version = new Label { Text = "Version " + Setup.Version, ForeColor = doux, Bounds = new Rectangle(90, 54, 320, 22) };
-        var texte = new Label { Text = "Enregistre tes conversations T3 Code sur ce PC. Tu pourras choisir un dossier d'envoi dans l'appli.",
+        var texte = new Label { Text = "Enregistre tes conversations T3 Code et Claude Desktop sur ce PC. Tu choisis lesquelles dans l'appli.",
             ForeColor = doux, Bounds = new Rectangle(28, 92, 384, 44) };
         bureau.Text = "Raccourci sur le bureau";
         bureau.Bounds = new Rectangle(30, 144, 380, 26);

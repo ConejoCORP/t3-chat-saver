@@ -18,6 +18,12 @@ log = logging.getLogger("t3-chat-saver")
 SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
 
 
+def en_retard(date):
+    """Vrai si ce qu'on lit pour la première fois s'est passé avant qu'on écoute."""
+    d = local(date)
+    return bool(d) and time.time() - d.timestamp() > 120
+
+
 def resume(texte, maxi):
     texte = " ".join((texte or "").split())
     return texte if len(texte) <= maxi else texte[:maxi] + "…"
@@ -488,10 +494,10 @@ def _ligne(a):
     return [f"- {heure(a['quand'])} [{repere}] " + " · ".join(x for x in [tete, *details] if x)] + [f"  - {x}" for x in dessous]
 
 
-def rediger(titre, chats, lignes):
+def rediger(titre, chats, lignes, avertissement=""):
     """(journal.md, journal.jsonl) à partir des lignes de tous les fils."""
     lignes = sorted((a for a in lignes if a.get("quand")), key=lambda a: a["quand"])
-    l = [f"# Journal des actions : {titre}", "",
+    l = [f"# Journal des actions : {titre}", "", *([avertissement, ""] if avertissement else []),
          "Une ligne par action, tous fils mélangés, dans l'ordre. Le même contenu, filtrable, est dans `journal.jsonl`.",
          "Ce journal est fait de l'extérieur, après coup : rien n'a été ajouté au contexte de l'IA.", "",
          "Entre crochets, le chat qui a agi (et le repère de l'étape dans son déroulé) :", ""]

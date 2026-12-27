@@ -13,7 +13,7 @@ import maj
 RACINE = Path(__file__).resolve().parent
 DIST = RACINE / "dist"
 INSTALLATEUR = "T3-Chat-Saver-Setup.exe"
-FICHIERS = ["t3save.py", "journal.py", "commun.py", "horloge.py", "maj.py", "interface.html", "inter.woff2", "licences/Inter-OFL.txt",
+FICHIERS = ["t3save.py", "claude.py", "journal.py", "commun.py", "horloge.py", "maj.py", "interface.html", "inter.woff2", "licences/Inter-OFL.txt",
             "icone.ico", "icone.png", "README.md", "CHANGELOG.md", "outils/raccourci.ps1"]
 
 # Python réduit à ce dont l'appli se sert, pris dans l'installation de python.org.

@@ -1,6 +1,7 @@
 """Vérifie les cas rares avec une fausse base T3 : python -m unittest"""
 import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -171,6 +172,86 @@ class Cas(Base):
         self.assertIsNone(self.app.conversations()[0]["envoi"])  # nouveau dossier : tout est à renvoyer
         relance = t3save.Application(Namespace(source=self.d / "t3.sqlite", donnees=self.d, destination=None, sessions=self.d))
         self.assertEqual(relance.destination, self.d / "T3 Chat Saver")
+
+    def session(self, nom, *lignes, origine="claude-desktop", sous=None):
+        f = self.d / "projets" / "C--appli" / (f"{sous}/subagents/agent-{nom}.jsonl" if sous else f"{nom}.jsonl")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "a", encoding="utf-8", newline="\n") as s:
+            for d in lignes:
+                s.write(json.dumps({"uuid": f"{nom}-{f.stat().st_size}-{s.tell()}", "cwd": "C:\\code\\appli", "entrypoint": origine,
+                                    **d}, separators=(",", ":")) + "\n")
+        return f
+
+    def test_cote_claude(self):
+        def ia(quand, *blocs, fin="tool_use", **d):
+            return {"type": "assistant", "timestamp": quand, "effort": "high", "message": {
+                "id": "msg" + quand, "model": "claude-x", "stop_reason": fin, "content": list(blocs),
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}}, **d}
+
+        def outil(i, nom, **entree):
+            return {"type": "tool_use", "id": i, "name": nom, "input": entree}
+
+        def rendu(quand, i, texte, erreur=False):
+            return {"type": "user", "timestamp": quand, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": i, "content": texte, "is_error": erreur}]}}
+        t = lambda s: f"2026-01-01T10:00:{s:02d}.000Z"
+        f = self.session("aaaaaaaa-1", {"type": "custom-title", "customTitle": "Mon titre"},
+                         {"type": "user", "timestamp": t(0), "origin": {"kind": "human"}, "message": {
+                             "role": "user", "content": "Corrige le bug<system-reminder>caché</system-reminder>"}},
+                         ia(t(2), {"type": "thinking", "thinking": "je cherche"}), ia(t(3), outil("o1", "Bash", command="ls", description="Liste")),
+                         rendu(t(5), "o1", "Exit code 2\nrien", True), ia(t(6), outil("o2", "Edit", file_path="a.py", old_string="x", new_string="y\nz")),
+                         rendu(t(7), "o2", "ok"), ia(t(8), outil("o3", "Agent", description="Aide", prompt="va")),
+                         {"type": "attachment", "timestamp": t(9), "attachment": {
+                             "type": "queued_command", "prompt": "et vite", "source_uuid": "q1", "timestamp": t(9), "origin": {"kind": "human"}}},
+                         {"type": "system", "subtype": "compact_boundary", "timestamp": t(10), "compactMetadata": {"preTokens": 900, "postTokens": 90}},
+                         {"type": "user", "timestamp": t(1), "isCompactSummary": True, "message": {"role": "user", "content": "le résumé"}})
+        self.session("zz", {"type": "user", "timestamp": t(8), "isSidechain": True, "message": {"role": "user", "content": "va"}},
+                     ia(t(9), {"type": "text", "text": "voilà"}, fin="end_turn", isSidechain=True), sous="aaaaaaaa-1")
+        f.with_suffix("").joinpath("subagents", "agent-zz.meta.json").write_text('{"description": "Aide", "toolUseId": "o3"}', "utf-8")
+        self.session("bbbbbbbb-2", {"type": "user", "timestamp": t(0), "message": {"role": "user", "content": "de T3"}}, origine="t3-code")
+        self.app.capture.desktop.dossier = self.d / "projets"
+        passer = lambda: (setattr(self.app.capture, "presse", True), self.app.capture.passer())
+        cotes = lambda: [x for x in self.app.conversations() if x["cote"] == "claude"]
+
+        passer()
+        self.assertEqual(cotes(), [])  # coupé tant qu'on ne l'active pas
+        self.app.activer("claude", True)
+        os.utime(f, (1, 1))
+        passer()
+        self.assertEqual(cotes(), [])  # ce qui existait avant attend un réimport
+        self.app.reimporter("claude")
+        self.app.capture.passer()
+        self.app.suivre_imports()
+        self.assertEqual(self.app.imports["claude"]["nouvelles"], 1)
+        conv, = cotes()
+        self.assertEqual((conv["titre"], conv["projet"], len(conv["sous"]), conv["actif"]), ("Mon titre", "appli", 1, False))
+        self.assertTrue(conv["importe"])
+        with closing(self.app.archive.ouvrir()) as c:
+            es = {e["id"]: e for e in t3save.deroule(c, conv["id"])}
+            self.assertEqual([e["genre"] for e in es.values()], ["changement", "utilisateur", "reflexion", "commande", "fichier", "sousagent",
+                                                                  "utilisateur", "compactage"])
+            self.assertEqual(next(e["texte"] for e in es.values() if e["genre"] == "utilisateur"), "Corrige le bug")
+            self.assertTrue(es["o1"]["echec"])
+            self.assertEqual(es["o1"]["duree"], 2)
+            self.assertIn("+2 −1", es["o2"]["titre"])
+            self.assertEqual(es["o3"]["lien"], "claude-agent:zz")
+            self.assertEqual(t3save.jetons(c, conv["id"])["sortie"], 20)
+        d = self.app.documents.ecrire(conv)
+        self.assertEqual(d.parent.parent.name, "Claude Desktop")
+        self.assertIn("réimportée", (d / "A-LIRE-EN-PREMIER.md").read_text("utf-8"))
+        self.assertIn("le résumé", next((d / "sorties").glob("resume-*.md")).read_text("utf-8"))
+
+        nb = conv["nb"]
+        self.session("aaaaaaaa-1", rendu(t(20), "o3", "fait"), ia(t(21), {"type": "text", "text": "Fini."}, fin="end_turn"))
+        self.app.activer("claude", False)
+        passer()
+        self.assertEqual(cotes()[0]["nb"], nb)  # coupé : on n'écoute plus
+        self.app.activer("claude", True)
+        passer()
+        self.assertEqual(cotes()[0]["nb"], nb + 1)  # rattrapé, sans doublon
+        relance = t3save.Application(Namespace(source=self.d / "t3.sqlite", donnees=self.d, destination=None, sessions=self.d / "projets", fiches=[]))
+        relance.capture.passer()
+        self.assertEqual([x["nb"] for x in relance.conversations() if x["cote"] == "claude"], [nb + 1])
 
     def test_creneau_de_nuit(self):
         self.assertEqual(t3save.creneau(datetime(2026, 1, 2, 2, 59), 3), "2026-01-01T03:00:00")

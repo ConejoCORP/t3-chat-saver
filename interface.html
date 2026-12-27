@@ -31,7 +31,7 @@ aside { border-right: 1px solid var(--trait); display: flex; flex-direction: col
 .marque b { font-weight: 620; display: block; line-height: 1.3; }
 .capture { font-size: 12px; color: var(--doux); display: flex; align-items: center; gap: 6px; }
 .point { width: 7px; height: 7px; border-radius: 50%; background: var(--vert); flex: none; }
-.point.ko { background: var(--alerte); }
+.point.ko { background: var(--alerte); } .point.off { background: var(--doux); }
 .point.vit { animation: pouls 1.8s ease-in-out infinite; }
 @keyframes pouls { 50% { opacity: .3; } }
 #liste { flex: 1; overflow-y: auto; padding: 2px 10px 12px; }
@@ -74,18 +74,58 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 .actions { display: flex; gap: 6px; flex: none; }
 .actions button { background: none; border: 1px solid var(--trait); border-radius: 7px; padding: 4px 11px; font-size: 13px; white-space: nowrap; }
 .actions button:hover { background: var(--choix); }
-.outils { display: flex; gap: 2px; flex-wrap: wrap; margin: 8px 0 0 -8px; align-items: center; }
 .filtre { display: flex; align-items: center; gap: 7px; background: none; border: 0; border-radius: 7px; padding: 3px 8px; font-size: 12.5px; }
 .filtre:hover { background: var(--choix); }
 .filtre::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
 .filtre[aria-pressed=false] { color: var(--doux); opacity: .75; } .filtre[aria-pressed=false]::before { background: none; box-shadow: inset 0 0 0 1.5px var(--k); }
 .filtre span { font-variant-numeric: tabular-nums; color: var(--doux); }
-#chercher { margin-left: auto; width: 200px; background: var(--carte); border: 1px solid var(--trait); border-radius: 7px; padding: 4px 10px; font-size: 13px; }
+#chercher { width: 170px; background: var(--carte); border: 1px solid var(--trait); border-radius: 7px; padding: 4px 10px; font-size: 13px; }
 #fil { flex: 1; overflow-y: auto; padding: 20px 24px 80px; }
 #fil > * { max-width: 900px; margin-inline: auto; }
 #fil > .vide { color: var(--doux); margin-top: 16vh; text-align: center; max-width: 420px; }
 
-/* La frise : heure, rail, point de couleur */
+/* Les deux côtés */
+#cotes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px 12px 8px; }
+.cote { position: relative; border: 1px solid var(--trait); border-radius: 9px; }
+.cote.vu { background: var(--choix); border-color: #ffffff30; }
+.cote > button:first-child { display: block; width: 100%; background: none; border: 0; border-radius: 9px; padding: 7px 10px 7px; text-align: left; }
+.cote:not(.vu) > button:first-child:hover { background: var(--survol); }
+.cote b { display: block; font-size: 13px; font-weight: 580; line-height: 1.35; } .cote small { font-size: 11.5px; color: var(--doux); display: block; }
+.cote small.ko { color: var(--alerte); }
+.inter { position: absolute; top: 9px; right: 9px; width: 28px; height: 16px; border: 0; border-radius: 9px; background: #ffffff2b; padding: 0; transition: background .15s; }
+.inter::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #c9ccd2; transition: transform .15s; }
+.inter[aria-checked=true] { background: var(--k-commandes); } .inter[aria-checked=true]::after { transform: translateX(12px); background: #fff; }
+.inter::before { content: ""; position: absolute; inset: -8px; }
+#cotenote { padding: 0 14px 6px; display: flex; gap: 8px; justify-content: space-between; }
+#invite { padding: 18px 8px; font-size: 13px; color: var(--doux); } #invite p { margin: 0 0 12px; } #invite b { color: var(--encre); font-weight: 580; }
+
+/* La frise en haut : une piste par type d'étape */
+#frise { display: grid; grid-template-columns: 132px minmax(0, 1fr); margin-top: 8px; }
+#frise > canvas { width: 100%; display: block; cursor: pointer; touch-action: none; border-radius: 6px; }
+#pistes { padding-top: 20px; display: grid; grid-auto-rows: 20px; row-gap: 3px; margin-left: -8px; }
+.filtre { height: 20px; }
+#bulle { position: fixed; z-index: 5; pointer-events: none; max-width: 380px; background: #24272c; border: 1px solid #ffffff2b; border-radius: 8px; padding: 6px 10px; font-size: 12.5px; box-shadow: 0 4px 18px #0009; overflow-wrap: anywhere; }
+#bulle small { display: block; color: var(--doux); font-size: 11.5px; }
+
+/* Le résumé, avant le déroulé */
+#fil > #resume { max-width: 900px; margin: 0 auto 26px; border-bottom: 1px solid var(--trait); padding-bottom: 22px; }
+#resume .avis { border: 1px solid #f5b74f55; background: #f5b74f14; border-radius: 9px; padding: 9px 13px; margin-bottom: 16px; font-size: 13px; }
+#resume .chiffres { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0 0 18px; font-size: 13px; color: var(--doux); }
+#resume .chiffres b { color: var(--encre); font-weight: 580; font-variant-numeric: tabular-nums; } #resume .chiffres .ko b { color: var(--alerte); }
+#resume .deux { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 22px 34px; }
+#resume h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+#resume h2:not(:first-child) { margin-top: 20px; }
+.saut { display: flex; gap: 10px; width: 100%; background: none; border: 0; border-radius: 7px; padding: 4px 8px; margin-left: -8px; text-align: left; font-size: 13px; line-height: 1.45; }
+.saut:hover { background: var(--survol); }
+.saut time, .saut small { font: 11.5px/19px var(--mono); color: var(--doux); flex: none; }
+.saut span { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.extrait { max-height: 190px; overflow: hidden; font-size: 13px; -webkit-mask: linear-gradient(#000 70%, transparent); mask: linear-gradient(#000 70%, transparent); }
+.extrait.court { -webkit-mask: none; mask: none; }
+#resume .rien { color: var(--doux); font-size: 13px; margin: 0; }
+.el.cible .corps { animation: cible 1.6s ease-out; border-radius: 8px; }
+@keyframes cible { 0%, 40% { background: #6b8cff3d; } }
+
+/* Le déroulé : heure, rail, point de couleur */
 .el { position: relative; display: grid; grid-template-columns: 62px minmax(0, 1fr); column-gap: 42px; padding: 2px 0; }
 .el::before { content: ""; position: absolute; left: 82px; top: 0; bottom: 0; width: 2px; background: var(--rail); }
 .el::after { content: ""; position: absolute; left: 78px; top: 10px; width: 10px; height: 10px; border-radius: 50%; background: var(--k); box-shadow: 0 0 0 3px var(--fond); }
@@ -156,7 +196,7 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
   body { grid-template-columns: 1fr; grid-template-rows: 38vh 1fr; }
   aside { border-right: 0; border-bottom: 1px solid var(--trait); }
   header, #fil { padding-left: 14px; padding-right: 14px; }
-  .haut { flex-wrap: wrap; } #chercher { margin-left: 8px; width: 100%; }
+  .haut { flex-wrap: wrap; } .actions { flex-wrap: wrap; } #frise { grid-template-columns: 1fr; } #pistes { display: flex; flex-wrap: wrap; padding: 0 0 4px; }
   .el { grid-template-columns: minmax(0, 1fr); padding-left: 24px; } .el > time { display: none; }
   .el::before { left: 6px; } .el::after { left: 2px; } .parle::after { left: 0; }
 }
@@ -169,6 +209,8 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
     <img src="/icone.png" alt="">
     <div><b>T3 Chat Saver</b><div class="capture"><i class="point" id="voyant"></i><span id="capture">Connexion…</span></div></div>
   </div>
+  <div id="cotes" role="group" aria-label="Logiciels archivés"></div>
+  <div id="cotenote"><button class="lien" id="reimporter" title="Va chercher aussi les conversations d'avant"></button></div>
   <nav id="liste" aria-label="Conversations"></nav>
   <div class="pied">
     <button id="maj" hidden><b></b><span></span></button>
@@ -191,15 +233,18 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
     <div class="haut">
       <div><h1 id="titre"></h1><p id="infos"></p></div>
       <div class="actions">
+        <input id="chercher" type="search" placeholder="Chercher ici" aria-label="Chercher dans la conversation">
+        <button id="haut" hidden>Résumé</button>
         <button id="dossier">Ouvrir le dossier</button>
         <button id="envoyer" hidden>Envoyer</button>
       </div>
     </div>
-    <div class="outils"><div id="filtres" style="display:contents"></div>
-      <input id="chercher" type="search" placeholder="Chercher ici" aria-label="Chercher dans la conversation"></div>
+    <div id="frise"><div id="pistes" role="group" aria-label="Afficher ou masquer un type d'étape"></div>
+      <canvas id="toile" role="img" aria-label="Frise de la conversation : une piste par type d'étape, le temps en largeur"></canvas></div>
   </header>
-  <div id="fil" tabindex="0"><p class="vide">Tes conversations T3 apparaissent ici dès que tu écris un message.</p></div>
-  <button id="bas" hidden>Nouveaux messages</button>
+  <div id="fil" tabindex="0"><p class="vide">Tes conversations apparaissent ici dès que tu écris un message.</p></div>
+  <button id="bas" hidden></button>
+  <div id="bulle" hidden></div>
 </main>
 <dialog id="fenmaj">
   <h2></h2><p></p><div id="notes"></div><p id="majerreur" role="alert" hidden></p>
@@ -230,10 +275,10 @@ const VU = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-wi
 const icone = (genre) => { const n = el("span", { innerHTML: IC[genre] || IC.systeme, title: NOMS[genre] || "" }); n.style.display = "contents"; return n; };
 const duree = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")}`;
 const NOMS = { commande: "Commande", outil: "Outil", fichier: "Fichier", sousagent: "Sous-agent", reflexion: "Réflexion", systeme: "Info", etape: "Étape" };
-const ETATS = { running: "en cours", failed: "échec", cancelled: "annulé", interrupted: "interrompu" };
+const ETATS = { running: "en cours", failed: "échec", cancelled: "annulé", interrupted: "interrompu", declined: "refusé" };
 let replies = new Set(JSON.parse(localStorage.getItem("replies") || "[]"));
 let caches = new Set(JSON.parse(localStorage.getItem("caches") || "[]"));
-let convs = [], choisi = null, rev = 0, elements = new Map(), noeuds = new Map(), jetons = null, arrete = false, serie = 0;
+let convs = [], choisi = null, rev = 0, elements = new Map(), noeuds = new Map(), ordre = [], mesures = null, arrete = false, serie = 0;
 
 const heure = (iso, o = { hour: "2-digit", minute: "2-digit", second: "2-digit" }) => iso ? new Date(iso).toLocaleTimeString("fr-FR", o) : "";
 const jour = iso => new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
@@ -358,14 +403,16 @@ function filtrer() {
     const texte = q && (e.titre + "\n" + e.texte + "\n" + e.sections.map(s => s[1]).join("\n")).toLowerCase();
     noeuds.get(id).hidden = caches.has(f) || (q && !texte.includes(q));
   }
-  $("filtres").replaceChildren(...Object.entries(FILTRES).filter(([k]) => compte[k]).map(([k, [nom]]) => {
+  pistes = Object.keys(FILTRES).filter(k => compte[k]);
+  $("pistes").replaceChildren(...pistes.map(k => {
     const b = el("button", { className: "filtre", onclick: () => {
       caches.has(k) ? caches.delete(k) : caches.add(k);
       localStorage.setItem("caches", JSON.stringify([...caches])); filtrer();
-    } }, nom, el("span", { textContent: compte[k] }));
+    }, title: `Afficher ou masquer : ${FILTRES[k][0].toLowerCase()}` }, FILTRES[k][0], el("span", { textContent: nb(compte[k]) }));
     b.style.setProperty("--k", `var(--k-${k})`);
     b.setAttribute("aria-pressed", !caches.has(k)); return b;
   }));
+  dessinerFrise();
 }
 
 async function charger() {
@@ -373,10 +420,11 @@ async function charger() {
   const moi = serie, premier = rev === 0;
   const r = await api(`/api/fil?id=${encodeURIComponent(choisi)}&depuis=${rev}`);
   if (moi !== serie) return;
-  jetons = r.jetons; rev = r.rev;
+  mesures = r.mesures; rev = r.rev;
   const zone = $("fil");
   if (premier) zone.replaceChildren();
-  if (!r.elements.length) return;
+  if (!r.elements.length) { if (mesures.en_cours_depuis) { voirResume(); dessinerFrise(); } return; }
+  ordre = r.ordre;
   const enBas = zone.scrollHeight - zone.scrollTop - zone.clientHeight < 90;
   for (const e of r.elements) {
     const neuf = dessiner(e), vieux = noeuds.get(e.id);
@@ -386,20 +434,166 @@ async function charger() {
     }
     elements.set(e.id, e); noeuds.set(e.id, neuf);
   }
-  let avant = null;
-  for (const id of r.ordre) {
+  let avant = $("resume") || zone.appendChild(el("section", { id: "resume" }));
+  for (const id of ordre) {
     const n = noeuds.get(id); if (!n) continue;
-    const place = avant ? avant.nextSibling : zone.firstChild;
+    const place = avant.nextSibling;
     if (place !== n) zone.insertBefore(n, place);
     avant = n;
   }
-  filtrer();
-  if (premier || enBas) zone.scrollTop = zone.scrollHeight; else $("bas").hidden = false;
+  voirResume(); filtrer();
+  if (premier) zone.scrollTop = 0; else if (enBas) zone.scrollTop = zone.scrollHeight;
+  if (!enBas || premier) { $("bas").textContent = premier ? "Aller à la fin" : "Nouveaux messages"; $("bas").hidden = zone.scrollHeight - zone.clientHeight < 90; }
+}
+
+/* Aller à une étape, même si son type est masqué. */
+function aller(id, eclair = true) {
+  const n = noeuds.get(id); if (!n) return;
+  const f = FAMILLE[elements.get(id).genre] || "evenements";
+  if (caches.has(f)) { caches.delete(f); localStorage.setItem("caches", JSON.stringify([...caches])); filtrer(); }
+  if (n.hidden) { $("chercher").value = ""; filtrer(); }
+  n.scrollIntoView({ block: "start" }); $("fil").scrollTop -= 14;
+  if (eclair) { n.classList.remove("cible"); void n.offsetWidth; n.classList.add("cible"); }
+}
+
+/* Le résumé : tout est calculé ici à partir du déroulé, rien n'est inventé. */
+let demandesOuvertes = false;
+function voirResume() {
+  const z = $("resume"); if (!z) return;
+  const es = ordre.map(id => elements.get(id)).filter(Boolean), [x, racine] = trouver(choisi);
+  const plusieursJours = es.length > 1 && new Date(es[0].quand).toDateString() !== new Date(es.at(-1).quand).toDateString();
+  const saut = (e, texte, fin) => el("button", { className: "saut", onclick: () => aller(e.id) },
+    el("time", { textContent: (plusieursJours ? new Date(e.quand).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }) + " " : "") + heure(e.quand, { hour: "2-digit", minute: "2-digit" }), title: new Date(e.quand).toLocaleString("fr-FR") }), el("span", { textContent: texte }), fin ? el("small", { textContent: fin }) : null);
+  const demandes = es.filter(e => e.genre === "utilisateur"), paroles = es.filter(e => e.genre === "agent" && e.texte);
+  const echecs = es.filter(e => e.statut === "failed" || e.genre === "erreur"), compactes = es.filter(e => e.genre === "compactage");
+  const actif = mesures.actif + (mesures.en_cours_depuis && x?.actif ? (Date.now() - new Date(mesures.en_cours_depuis)) / 1000 : 0);
+  const chiffre = (n, nom, ko) => { const s = el("span", {}, el("b", { textContent: n }), " " + nom); if (ko) s.className = "ko"; return s; };
+  const pl = (n, mot) => mot + (n > 1 ? "s" : "");
+  const chiffres = el("div", { className: "chiffres" }, chiffre(longue(actif), "de travail"), chiffre(nb(demandes.length), pl(demandes.length, "demande")),
+    chiffre(nb(es.length), pl(es.length, "étape")), echecs.length ? chiffre(nb(echecs.length), pl(echecs.length, "échec"), true) : null,
+    compactes.length ? chiffre(nb(compactes.length), pl(compactes.length, "compactage")) : null,
+    mesures.jetons.entree ? chiffre(court(mesures.jetons.entree), "jetons lus") : null, mesures.jetons.sortie ? chiffre(court(mesures.jetons.sortie), "écrits") : null);
+  const gauche = el("div"), droite = el("div");
+  const MAX = 6, voir = demandesOuvertes ? demandes : demandes.slice(-MAX);
+  gauche.append(el("h2", { textContent: demandes.length > 1 ? "Ce qui a été demandé" : "La demande" }));
+  if (!demandes.length) gauche.append(el("p", { className: "rien", textContent: "Aucune demande pour l'instant." }));
+  if (demandes.length > MAX) gauche.append(el("button", { className: "lien", textContent: demandesOuvertes ? "Voir seulement les dernières" : `Voir les ${demandes.length - MAX} plus anciennes`,
+    onclick: () => { demandesOuvertes = !demandesOuvertes; voirResume(); } }));
+  gauche.append(...voir.map(e => saut(e, e.texte.replace(/\s+/g, " ").slice(0, 300) || "Image envoyée")));
+  const derniere = paroles.at(-1);
+  droite.append(el("h2", { textContent: x?.actif ? "Où il en est" : "Où ça s'est arrêté" }));
+  if (derniere) {
+    const m = md(derniere.texte); m.classList.add("extrait"); if (derniere.texte.length < 420) m.classList.add("court");
+    droite.append(m, el("button", { className: "lien", textContent: "Lire dans le déroulé", onclick: () => aller(derniere.id) }));
+  } else droite.append(el("p", { className: "rien", textContent: "L'agent n'a encore rien écrit." }));
+  const lents = es.filter(e => e.duree >= 20 && !["utilisateur", "agent"].includes(e.genre)).sort((a, b) => b.duree - a.duree).slice(0, 4);
+  if (lents.length) droite.append(el("h2", { textContent: "Ce qui a pris le plus de temps" }), ...lents.map(e => saut(e, e.genre === "reflexion" ? "Réflexion" : e.titre, duree(e.duree))));
+  const fichiers = new Map();
+  for (const e of es) if (e.genre === "fichier") { const nom = e.titre.replace(/\s+\+\d+ −\d+.*$/, ""); fichiers.set(nom, [(fichiers.get(nom)?.[0] || 0) + 1, e]); }
+  if (fichiers.size) {
+    const tri = [...fichiers].sort((a, b) => b[1][0] - a[1][0]);
+    gauche.append(el("h2", { textContent: `Fichiers modifiés (${fichiers.size})` }), ...tri.slice(0, 6).map(([nom, [n, e]]) => saut(e, nom.split(/[\\/]/).pop(), n > 1 ? `${n} fois` : "")));
+  }
+  const avis = x?.importe || racine?.importe;
+  z.replaceChildren(...[avis ? el("div", { className: "avis", role: "note", textContent: `Conversation réimportée le ${new Date(avis).toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}. Ce qui s'est passé avant n'a pas été suivi en direct : il peut manquer des infos.` }) : null,
+    chiffres, el("div", { className: "deux" }, gauche, droite)].filter(Boolean));
+}
+const longue = s => s < 3600 ? duree(s) : `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}`;
+const court = n => n < 10000 ? nb(n) : n < 1e6 ? `${Math.round(n / 1000)} k` : `${(n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} M`;
+
+/* La frise. Les longues pauses sont resserrées, sinon une nuit d'arrêt écraserait tout le reste. */
+let pistes = [], clips = [], temps = null, survole = null;
+const HAUT = 20, PISTE = 20, ECART = 3, couleurs = {};
+const couleur = k => couleurs[k] ||= getComputedStyle(document.documentElement).getPropertyValue(k.startsWith("--") ? k : `--k-${k}`).trim();
+function echelle(large) {
+  const maintenant = Date.now(), actif = trouver(choisi)[0]?.actif;
+  clips = ordre.map(id => elements.get(id)).filter(e => e?.quand).map(e => {
+    const a = Date.parse(e.quand), b = e.statut === "running" && actif ? maintenant : a + 1000 * (e.duree || 0);
+    return { e, a, b: Math.max(a, b), k: FAMILLE[e.genre] || "evenements" };
+  });
+  if (!clips.length) return null;
+  const tri = [...clips].sort((x, y) => x.a - y.a), blocs = [];
+  const total = tri.at(-1).b - tri[0].a, seuil = Math.max(60e3, Math.min(600e3, total * .03));
+  for (const c of tri) { const d = blocs.at(-1); d && c.a - d.b <= seuil ? d.b = Math.max(d.b, c.b) : blocs.push({ a: c.a, b: c.b }); }
+  const pause = blocs.length > 1 ? Math.min(16, large * .25 / (blocs.length - 1)) : 0;
+  const plein = blocs.reduce((s, b) => s + Math.max(1000, b.b - b.a), 0), pas = (large - 4 - pause * (blocs.length - 1)) / plein;
+  let x = 2;
+  for (const b of blocs) { b.x = x; b.l = Math.max(1000, b.b - b.a) * pas; x += b.l + pause; }
+  const vers = t => { let b = blocs[0]; for (const o of blocs) if (o.a <= t) b = o; return Math.min(b.x + (t - b.a) * pas, b.x + b.l + pause / 2); };
+  return { blocs, pas, pause, vers };
+}
+function dessinerFrise() {
+  const toile = $("toile"), large = toile.clientWidth, haut = HAUT + pistes.length * (PISTE + ECART), r = devicePixelRatio || 1;
+  if (!large || !pistes.length) return;
+  toile.style.height = haut + "px";
+  if (toile.width !== Math.round(large * r) || toile.height !== Math.round(haut * r)) { toile.width = Math.round(large * r); toile.height = Math.round(haut * r); }
+  const g = toile.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, large, haut);
+  temps = echelle(large); if (!temps) return;
+  const rang = Object.fromEntries(pistes.map((k, i) => [k, HAUT + i * (PISTE + ECART)]));
+  for (const b of temps.blocs) { g.fillStyle = "#ffffff0b"; for (const y of Object.values(rang)) { g.beginPath(); g.roundRect(b.x - 2, y, b.l + 4, PISTE, 3); g.fill(); } }
+  // Heures : à chaque reprise, puis régulièrement là où il y a la place.
+  g.font = `11px ${couleur("--mono")}`; g.fillStyle = couleur("--doux"); let libre = -1;
+  const PAS = [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600].map(s => s * 1000), un = PAS.find(p => p * temps.pas >= 74) || 43200e3;
+  const secondesVues = un < 60e3, jours = new Set(clips.map(c => new Date(c.a).toDateString())).size > 1; let jourVu = null;
+  for (const b of temps.blocs) {
+    const reperes = [b.a]; for (let t = Math.ceil(b.a / un) * un; t < b.b; t += un) reperes.push(t);
+    for (const t of reperes) {
+      const d = new Date(t), neuf = jours && d.toDateString() !== jourVu, x = temps.vers(t);
+      const texte = (neuf ? d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) + " " : "") + heure(t, { hour: "2-digit", minute: "2-digit", ...(secondesVues ? { second: "2-digit" } : {}) });
+      const l = g.measureText(texte).width; if (x < libre || x + l > large) continue;
+      g.fillText(texte, x, 12); libre = x + l + 12; jourVu = d.toDateString();
+    }
+  }
+  for (const ko of [false, true]) for (const c of clips) {
+    const rouge = c.e.statut === "failed" || c.e.genre === "erreur"; if (rouge !== ko) continue;
+    c.x = temps.vers(c.a); c.l = Math.max(2.5, temps.vers(c.b) - c.x); c.y = rang[c.k];
+    g.globalAlpha = noeuds.get(c.e.id)?.hidden ? .18 : c === survole || c.e.id === survole?.e.id ? 1 : .82;
+    g.fillStyle = rouge ? couleur("--alerte") : c.e.genre === "agent" ? "#eef0f4" : c.e.genre === "compactage" ? couleur("--ambre") : couleur(c.k);
+    g.beginPath(); g.roundRect(c.x, c.y + 2, c.l, PISTE - 4, Math.min(3, c.l / 2)); g.fill();
+  }
+  g.globalAlpha = 1;
+  const vu = visible(); $("haut").hidden = !vu; // la tête de lecture : ce qu'on est en train de lire dessous
+  if (vu) { const x = temps.vers(Date.parse(vu.quand)); g.fillStyle = "#fff"; g.fillRect(x - .75, 16, 1.5, haut - 16); g.beginPath(); g.moveTo(x - 4.5, 13); g.lineTo(x + 4.5, 13); g.lineTo(x, 19); g.fill(); }
+}
+/* Première étape affichée en haut du déroulé (null tant qu'on regarde le résumé). */
+function visible() {
+  const z = $("fil"), haut = z.scrollTop + 40, liste = ordre.filter(id => { const n = noeuds.get(id); return n && !n.hidden; });
+  if (!liste.length || $("resume") && $("resume").offsetTop + $("resume").offsetHeight - z.offsetTop > haut) return null;
+  let a = 0, b = liste.length - 1;
+  while (a < b) { const m = (a + b) >> 1, n = noeuds.get(liste[m]); n.offsetTop - z.offsetTop + n.offsetHeight > haut ? b = m : a = m + 1; }
+  return elements.get(liste[a]);
+}
+function viser(ev, strict) {
+  const r = $("toile").getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+  let mieux = null, note = Infinity;
+  for (const c of clips) {
+    if (c.x == null || noeuds.get(c.e.id)?.hidden) continue;
+    const dx = x < c.x ? c.x - x : x > c.x + c.l ? x - c.x - c.l : 0, dy = y >= c.y - 1 && y <= c.y + PISTE + 1 ? 0 : strict ? 1e4 : 6;
+    if (dx + dy < note) { note = dx + dy; mieux = c; }
+  }
+  return strict && note > 6 ? null : mieux;
+}
+{
+  const t = $("toile"), bulle = $("bulle"); let tire = false, image = 0;
+  t.onpointermove = ev => {
+    const c = tire ? viser(ev, false) : viser(ev, true);
+    if (tire && c) aller(c.e.id, false);
+    if (c?.e.id !== survole?.e.id) { survole = c; cancelAnimationFrame(image); image = requestAnimationFrame(dessinerFrise); }
+    bulle.hidden = !c; if (!c) return;
+    const titre = ["agent", "utilisateur", "reflexion"].includes(c.e.genre) ? c.e.texte.replace(/[*#`]/g, "").replace(/\s+/g, " ").slice(0, 150) || c.e.titre : c.e.titre.slice(0, 200);
+    bulle.replaceChildren(titre, el("small", { textContent: [heure(c.e.quand), ["agent", "utilisateur"].includes(c.e.genre) ? c.e.titre : NOMS[c.e.genre], c.e.duree >= 1 ? duree(c.e.duree) : "", ETATS[c.e.statut]].filter(Boolean).join(" · ") }));
+    const l = bulle.offsetWidth; bulle.style.left = Math.max(8, Math.min(innerWidth - l - 8, ev.clientX - l / 2)) + "px";
+    bulle.style.top = t.getBoundingClientRect().bottom + 6 + "px";
+  };
+  t.onpointerdown = ev => { const c = viser(ev, false); if (!c) return; tire = true; t.setPointerCapture(ev.pointerId); aller(c.e.id); };
+  t.onpointerup = t.onpointercancel = () => { tire = false; };
+  t.onpointerleave = () => { survole = null; bulle.hidden = true; dessinerFrise(); };
+  new ResizeObserver(() => dessinerFrise()).observe(t);
 }
 
 function choisir(id) {
   if (id === choisi) return;
-  choisi = id; localStorage.setItem("choisi", id); rev = 0; serie++; elements.clear(); noeuds.clear(); jetons = null;
+  choisi = id; localStorage.setItem("choisi:" + cote, id); rev = 0; serie++; elements.clear(); noeuds.clear(); ordre = []; mesures = null; clips = []; demandesOuvertes = false;
   $("chercher").value = ""; $("bas").hidden = true;
   $("fil").replaceChildren(el("p", { className: "vide", textContent: "Chargement…" }));
   liste(); entete(); charger().then(entete).catch(panne);
@@ -412,11 +606,12 @@ function entete() {
   $("titre").textContent = x.titre;
   const envoi = !vers ? "" : !racine.envoi ? "pas encore envoyée" : racine.envoi.a_jour ? "copie à jour" : `copie en retard, dernier envoi ${quand(racine.envoi.date)}`;
   $("infos").textContent = [x !== racine ? `Sous-agent de ${racine.titre}` : x.projet, x.modele,
-    jetons && jetons.entree ? `${nb(jetons.entree)} jetons lus, ${nb(jetons.sortie)} écrits` : "", envoi].filter(Boolean).join("  ·  ");
+    envoi].filter(Boolean).join("  ·  ");
 }
 let vue = "", vers = "";
 function liste() {
-  const cle = JSON.stringify([choisi, [...replies], convs.map(c => [c, ...c.sous].map(x => [x.id, x.titre, x.actif, x.nb, x.envoi, x.projet, x.derniere]))]);
+  const ici = convs.filter(c => c.cote === cote);
+  const cle = JSON.stringify([cote, cotes, choisi, [...replies], ici.map(c => [c, ...c.sous].map(x => [x.id, x.titre, x.actif, x.nb, x.envoi, x.projet, x.derniere]))]);
   if (cle === vue) return; vue = cle;
   const bouton = (x, racine) => {
     const b = el("button", { className: "conv", onclick: () => choisir(x.id), title: x.titre + (x.supprime ? " (supprimée de T3)" : "") },
@@ -434,8 +629,9 @@ function liste() {
     if (ouvert && c.sous.length) b.append(el("div", { className: "sous" }, ...c.sous.map(s => bouton(s))));
     return b;
   };
+  voirCotes(ici);
   const projets = new Map();
-  for (const c of convs) projets.has(c.projet_id) ? projets.get(c.projet_id).push(c) : projets.set(c.projet_id, [c]);
+  for (const c of ici) projets.has(c.projet_id) ? projets.get(c.projet_id).push(c) : projets.set(c.projet_id, [c]);
   $("liste").replaceChildren(...[...projets].map(([id, cs]) => {
     const ouvert = !replies.has(id);
     const actif = !ouvert && cs.some(c => c.actif || c.sous.some(s => s.actif));
@@ -446,7 +642,48 @@ function liste() {
     b.setAttribute("aria-expanded", ouvert);
     return el("div", {}, b, ouvert ? el("div", { className: "groupe" }, ...cs.map(ligne)) : null);
   }));
+  if (!ici.length) $("liste").append(invite());
   $("liste").scrollTop = defile;
+}
+
+/* Les deux côtés : on regarde l'un ou l'autre, et chacun a son interrupteur. */
+let cote = localStorage.getItem("cote") || "t3", cotes = {};
+const activer = (k, actif) => { cotes[k].actif = actif; vue = ""; liste(); return api("/api/cote", { cote: k, actif }).catch(panne); };
+function voirCotes(ici) {
+  $("cotes").replaceChildren(...Object.entries(cotes).map(([k, c]) => {
+    const etat = c.erreur ? "En panne" : !c.present ? "Introuvable" : c.actif ? "Archivé en direct" : "Coupé";
+    const inter = el("button", { className: "inter", title: c.actif ? "Couper. Ce qui est déjà archivé reste." : "Activer", onclick: () => activer(k, !c.actif) });
+    inter.setAttribute("role", "switch"); inter.setAttribute("aria-checked", c.actif); inter.setAttribute("aria-label", `Archiver ${c.nom}`);
+    const b = el("button", { title: c.erreur || c.nom, onclick: () => changerCote(k) }, el("b", { textContent: c.nom.split(" ")[0] === "Claude" ? "Claude" : c.nom }), el("small", { textContent: etat, className: c.erreur ? "ko" : "" }));
+    b.setAttribute("aria-pressed", k === cote);
+    return el("div", { className: "cote" + (k === cote ? " vu" : "") }, b, inter);
+  }));
+  const c = cotes[cote], i = c?.import;
+  $("cotenote").hidden = !c?.actif || !c.present || !ici.length;
+  $("reimporter").disabled = !!i?.en_cours;
+  $("reimporter").textContent = i?.en_cours ? "Réimport en cours…" : i ? (i.nouvelles ? `${i.nouvelles} conversation${i.nouvelles > 1 ? "s" : ""} réimportée${i.nouvelles > 1 ? "s" : ""}` : "Rien d'autre à réimporter") : "Réimporter l'existant";
+}
+function invite() {
+  const c = cotes[cote], z = el("div", { id: "invite" }); if (!c) return z;
+  const grand = (texte, action) => el("button", { className: "nas", textContent: texte, onclick: action });
+  if (!c.present) z.append(el("p", { textContent: `${c.nom} n'a rien enregistré sur ce PC pour l'instant.` }));
+  else if (!c.actif) z.append(el("p", { textContent: cote === "claude" ? "Enregistre tes conversations de l'onglet Code de Claude Desktop, comme pour T3. Tout reste sur ce PC et dans ton dossier d'envoi." : "L'archivage de T3 Code est coupé." }), grand(`Archiver ${c.nom}`, () => activer(cote, true)));
+  else z.append(el("p", { textContent: "Les prochains messages apparaîtront ici tout seuls. Tu peux aussi aller chercher les conversations d'avant : il peut y manquer des infos." }),
+    Object.assign(grand(c.import?.en_cours ? "Réimport en cours…" : c.import ? "Rien à réimporter" : "Réimporter l'existant", reimporter), { disabled: !!c.import?.en_cours }));
+  return z;
+}
+const reimporter = () => { cotes[cote].import = { en_cours: true }; vue = ""; liste(); return api("/api/reimporter", { cote }).catch(panne); };
+function changerCote(k) {
+  if (k === cote) return;
+  cote = k; localStorage.setItem("cote", k); choisi = null; vue = ""; rev = 0; serie++;
+  elements.clear(); noeuds.clear(); ordre = []; clips = []; $("bas").hidden = true;
+  $("fil").replaceChildren(el("p", { className: "vide", textContent: "Tes conversations apparaissent ici dès que tu écris un message." }));
+  prendre(); liste(); entete();
+}
+function prendre() {
+  const ici = convs.filter(c => c.cote === cote); if (choisi || !ici.length) return;
+  const avant = localStorage.getItem("choisi:" + cote);
+  choisir(trouver(avant)[1]?.cote === cote ? avant : ici[0].id);
 }
 
 function panne() {
@@ -472,9 +709,10 @@ async function tour() {
     voirMaj(e);
     vers = e.destination;
     $("nuit").textContent = vers ? `Envoi automatique chaque nuit à ${e.heure_envoi} h` : "";
-    convs = e.conversations;
-    $("voyant").className = "point " + (e.erreur ? "ko" : convs.some(c => c.actif || c.sous.some(s => s.actif)) ? "vit" : "");
-    $("capture").textContent = e.erreur ? "Capture en panne" : "Capture en cours";
+    convs = e.conversations; cotes = e.cotes;
+    const suivis = Object.values(cotes).filter(c => c.actif && c.present);
+    $("voyant").className = "point " + (e.erreur ? "ko" : !suivis.length ? "off" : convs.some(c => c.actif || c.sous.some(s => s.actif)) ? "vit" : "");
+    $("capture").textContent = e.erreur ? "Capture en panne" : suivis.length ? "Capture en cours" : "Capture coupée";
     $("capture").title = e.erreur || "";
     const v = e.envoi, r = $("retour");
     $("tout").disabled = $("envoyer").disabled = v.en_cours;
@@ -485,10 +723,7 @@ async function tour() {
     $("tout").textContent = vers ? (e.nas ? "Tout envoyer sur le NAS" : "Tout envoyer") : "Choisir un dossier d'envoi";
     $("envoyer").textContent = e.nas ? "Envoyer sur le NAS" : "Envoyer";
     $("envoyer").hidden = $("reglages").hidden = !vers;
-    if (!choisi && convs.length) {
-      const avant = localStorage.getItem("choisi");
-      choisir(trouver(avant)[0] ? avant : convs[0].id);
-    }
+    prendre();
     liste(); await charger(); entete();
   } catch (x) { panne(); }
   if (!arrete) setTimeout(tour, document.hidden ? 5000 : 1500);
@@ -514,7 +749,10 @@ $("installer").onclick = () => { enMaj = true; $("installer").disabled = true; a
 $("version").onclick = () => { $("version").textContent = "Recherche…"; api("/api/maj", { action: "verifier" }).catch(panne); };
 $("chercher").oninput = filtrer;
 $("bas").onclick = () => { $("fil").scrollTop = $("fil").scrollHeight; };
-$("fil").onscroll = () => { const z = $("fil"); if (z.scrollHeight - z.scrollTop - z.clientHeight < 90) $("bas").hidden = true; };
+$("reimporter").onclick = reimporter;
+$("haut").onclick = () => { $("fil").scrollTop = 0; };
+let trame = 0;
+$("fil").onscroll = () => { cancelAnimationFrame(trame); trame = requestAnimationFrame(dessinerFrise); const z = $("fil"); if (z.scrollHeight - z.scrollTop - z.clientHeight < 90) $("bas").hidden = true; };
 tour();
 </script>
 </body>
