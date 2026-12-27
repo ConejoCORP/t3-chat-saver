@@ -1,0 +1,9 @@
+# Les conversations et les réglages restent sur ce PC.
+conversations/
+donnees/
+config.json
+.claude/
+__pycache__/
+*.lnk
+propositions/
+dist/

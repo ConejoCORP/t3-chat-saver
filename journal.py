@@ -1,0 +1,517 @@
+"""Journal des actions : qui a lu, cherché, lancé ou compacté quoi, quand, et combien ça a pesé.
+
+Il ne fait qu'écouter. Il se nourrit de l'archive de T3 et, pour les agents Claude, du journal de session
+que Claude écrit sur le disque (~/.claude/projects), lu en lecture seule et seulement pour les sessions
+rattachées à une conversation T3. On y trouve ce que T3 ne garde pas : le résumé d'un compactage, les
+jetons de chaque appel, et ce que l'IA a vraiment reçu quand une sortie trop longue est coupée.
+"""
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+
+from commun import duree, heure, local, nombre, secondes, sortie_outil
+
+log = logging.getLogger("t3-chat-saver")
+SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def resume(texte, maxi):
+    texte = " ".join((texte or "").split())
+    return texte if len(texte) <= maxi else texte[:maxi] + "…"
+
+
+# ------------------------------------------------- journaux de session Claude
+
+class Sessions:
+    """Suit les journaux de session au fil de l'eau : seules les lignes nouvelles sont lues."""
+    PAUSE = 10
+
+    def __init__(self, dossier=SESSIONS):
+        self.dossier, self.chemins, self.prochaine = Path(dossier), {}, 0
+
+    def fichiers(self, elements):
+        """(fichier, fil T3) des sessions rattachées à T3. `elements(genre)` lit l'archive."""
+        for d in elements("fil_agent"):
+            ident, fil = (d.get("nativeThreadRef") or {}).get("nativeId"), d.get("appThreadId")
+            if d.get("driver") != "claudeAgent" or not fil or not re.fullmatch(r"[\w-]+", str(ident)):
+                continue
+            if ident not in self.chemins:
+                trouve = next(self.dossier.glob(f"*/{ident}.jsonl"), None)
+                if not trouve:
+                    continue
+                self.chemins[ident] = trouve
+            yield self.chemins[ident], fil
+        for d in elements("sous_agent"):  # sous-agents internes à Claude
+            ident, fil = (d.get("nativeTaskRef") or {}).get("nativeId"), d.get("childThreadId")
+            if d.get("driver") != "claudeAgent" or not fil or not re.fullmatch(r"[\w-]+", str(ident)):
+                continue
+            for parent in list(self.chemins.values()):
+                f = parent.with_suffix("") / "subagents" / f"agent-{ident}.jsonl"
+                if f.is_file():
+                    yield f, fil
+
+    def passer(self, elements, lire, ecrire, poser, force=False):
+        if not force and time.monotonic() < self.prochaine:
+            return set()
+        self.prochaine, touches = time.monotonic() + self.PAUSE, set()
+        for chemin, fil in list(self.fichiers(elements)):
+            cle = f"session:{chemin.name}"
+            try:
+                taille, debut = chemin.stat().st_size, lire(cle) or 0
+                if taille == debut:
+                    continue
+                if taille < debut:
+                    debut = 0
+                with open(chemin, "rb") as f:
+                    f.seek(debut)
+                    for ligne in f:
+                        if not ligne.endswith(b"\n"):  # ligne en cours d'écriture
+                            break
+                        debut += len(ligne)
+                        if b'"usage"' in ligne or b'"tool_result"' in ligne or b'"isCompactSummary"' in ligne:
+                            for genre, ident, donnees in extraire(ligne):
+                                if poser(genre, ident, fil, donnees):
+                                    touches.add(fil)
+                ecrire(cle, debut)
+            except OSError as e:
+                log.info("journal de session illisible %s : %s", chemin, e)
+        return touches
+
+
+def extraire(ligne):
+    """Ligne d'un journal de session -> mesures à garder (le contenu lui-même est déjà dans T3)."""
+    try:
+        d = json.loads(ligne)
+        message, quand = d.get("message") or {}, d.get("timestamp")
+        contenu = message.get("content")
+        if d.get("type") == "assistant" and message.get("usage") and message.get("id"):
+            u = message["usage"]
+            yield "appel", message["id"], {
+                "quand": quand, "modele": message.get("model"),
+                "lus": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
+                "relus": u.get("cache_read_input_tokens") or 0, "ecrits": u.get("output_tokens") or 0}
+        elif d.get("isCompactSummary"):
+            yield "resume", d["uuid"], {"quand": quand, "texte": sortie_outil(contenu)}
+        elif d.get("type") == "user" and isinstance(contenu, list):
+            for b in contenu:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    c = b.get("content") or ""
+                    blocs = [{"type": "text", "text": c}] if isinstance(c, str) else c
+                    genres = {x.get("type") for x in blocs}
+                    if genres <= {"text", "image", "document"}:
+                        yield "recu", b["tool_use_id"], {
+                            "caracteres": sum(len(x.get("text") or "") for x in blocs), "medias": bool(genres - {"text"})}
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        log.info("ligne de session ignorée : %s", e)
+
+
+# ------------------------------------------- ce que lit ou cherche une commande
+
+LECTEURS = {"cat", "head", "tail", "sed", "less", "more", "type", "get-content", "gc", "bat", "nl"}
+CHERCHEURS = {"grep", "egrep", "fgrep", "rg", "ag", "findstr", "select-string", "sls", "find"}
+AVEC_VALEUR = {
+    "grep": {"-A", "-B", "-C", "-m", "-f", "-d"}, "rg": {"-A", "-B", "-C", "-m", "-g", "-t", "-T", "-f", "-j"},
+    "head": {"-n", "-c"}, "tail": {"-n", "-c"}}
+
+
+def decouper(commande):
+    """Commande shell -> suites de commandes reliées par « | », en mots. Approximatif mais prudent."""
+    commande = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?(?:\n\s*\2\s*(?=\n|$)|$)", r"\3\n", commande, flags=re.S)
+    suites, suite, mots, mot, dans = [], [], [], None, None
+    i, n = 0, len(commande)
+
+    def fin_mot():
+        nonlocal mot
+        if mot is not None:
+            mots.append(mot)
+        mot = None
+
+    def fin_commande(tuyau=False):
+        nonlocal mots, suite
+        fin_mot()
+        if mots:
+            suite.append(mots)
+        mots = []
+        if not tuyau and suite:
+            suites.append(suite)
+            suite = []
+
+    while i < n:
+        x = commande[i]
+        if dans:
+            if x == dans:
+                dans = None
+            elif x == "\\" and dans == '"' and i + 1 < n and commande[i + 1] in '"\\$`':
+                i += 1
+                mot += commande[i]
+            else:
+                mot += x
+        elif x in "'\"":
+            dans, mot = x, mot or ""
+        elif x == "\\" and i + 1 < n:
+            i += 1
+            if commande[i] != "\n":
+                mot = (mot or "") + commande[i]
+        elif x in " \t\r":
+            fin_mot()
+        elif x == "#" and mot is None:
+            while i + 1 < n and commande[i + 1] != "\n":
+                i += 1
+        elif x == ">" or (x == "&" and commande[i:i + 2] == "&>"):  # redirection : on saute sa cible
+            if mot and mot.isdigit():
+                mot = None
+            fin_mot()
+            m = re.match(r"&?>>?\s*(&\d|\"[^\"]*\"|'[^']*'|[^\s;|&)]*)", commande[i:])
+            i += len(m.group(0)) - 1
+        elif x == "|" and commande[i:i + 2] != "||":
+            fin_commande(tuyau=True)
+        elif x in ";\n|&()":
+            fin_commande()
+        else:
+            mot = (mot or "") + x
+        i += 1
+    fin_commande()
+    return suites
+
+
+def _arguments(nom, mots):
+    """Sépare options et arguments, sans confondre la valeur d'une option avec un fichier."""
+    attend = AVEC_VALEUR.get({"egrep": "grep", "fgrep": "grep"}.get(nom, nom), set())
+    options, libres, i = [], [], 0
+    while i < len(mots):
+        m = mots[i]
+        if m in attend or m == "-e":
+            options.append((m, mots[i + 1] if i + 1 < len(mots) else ""))
+            i += 1
+        elif m.startswith("-") and len(m) > 1:
+            options.append((m, None))
+        else:
+            libres.append(m)
+        i += 1
+    return options, libres
+
+
+def _chemin(dossier, f):
+    if re.match(r"^([A-Za-z]:|[/\\~])", f) or not dossier:
+        return f
+    return f"{dossier.rstrip('/')}/{f}"
+
+
+def analyser(commande):
+    """(fichiers lus, recherches, vrai si la commande n'est qu'une seule recherche)."""
+    lectures, recherches, dossier, autres = [], [], "", 0
+    for suite in decouper(commande or ""):
+        mots = suite[0]
+        while mots and (mots[0] in ("do", "then", "else", "{", "!", "time", "sudo", "command")
+                        or re.fullmatch(r"\w+=.*", mots[0], re.S)):
+            mots = mots[1:]
+        if not mots:
+            continue
+        nom = mots[0].lower().removesuffix(".exe")
+        if nom == "cd":
+            cible = mots[1] if len(mots) > 1 else ""
+            dossier = "" if "$" in cible else _chemin(dossier, cible)
+            continue
+        options, libres = _arguments(nom, mots[1:])
+        bouts = " | ".join(" ".join(s) for s in suite[1:] if s[0] in ("head", "tail", "sed", "cut", "grep"))
+        if nom in ("grep", "egrep") and libres[:1] == ["^$"] and any(o.startswith("-") and "v" in o for o, _ in options):
+            nom, libres = "cat", libres[1:]  # « grep -v '^$' fichier » : lecture sans les lignes vides
+        if nom in LECTEURS:
+            portion = ""
+            if nom == "sed":
+                script = next((v for o, v in options if o == "-e"), None) or (libres.pop(0) if libres else "")
+                if any(o.startswith("-") and "i" in o for o, _ in options):
+                    autres += 1  # « sed -i » modifie, il ne lit pas
+                    continue
+                plages = re.findall(r"(\d+)(?:,(\d+|\$))?p", script)
+                portion = "lignes " + ", ".join(a + (f" à {'la fin' if b == '$' else b}" if b else "") for a, b in plages) \
+                    if plages else f"filtre sed {script}"
+            elif nom in ("head", "tail"):
+                combien = " ".join(f"{o} {v}".strip() if v else o for o, v in options) or "-n 10"
+                portion = f"{nom} {combien}"
+            portion = ", puis ".join(x for x in (portion, bouts) if x)
+            for f in libres:
+                if "$" not in f and "`" not in f:
+                    lectures.append({"fichier": _chemin(dossier, f), "portion": portion or "en entier"})
+            autres += 1
+        elif nom in CHERCHEURS:
+            noms_options = "".join(o for o, _ in options if o.startswith("-") and not o.startswith("--"))
+            if nom == "find":
+                motifs = [b for avant, a, b in zip(mots, mots[1:], mots[2:])
+                          if a in ("-name", "-iname", "-path", "-regex") and avant not in ("-not", "!")]
+                ou = [m for m in mots[1:2] if not m.startswith("-")]
+            else:
+                motifs = [v for o, v in options if o == "-e"] or libres[:1]
+                ou = libres if any(o == "-e" for o, _ in options) else libres[1:]
+            if not motifs:
+                autres += 1
+                continue
+            limite = next((int(m.group(1)) for s in suite[1:] if s[0] == "head"
+                           for m in [re.search(r"-n?\s*(\d+)$", " ".join(s))] if m), None)
+            recherches.append({
+                "mots": " | ".join(motifs), "ou": " ".join(_chemin(dossier, x) for x in ou) or dossier or ".",
+                "_comptable": nom == "find" or not set("cq") & set(noms_options), "_limite": limite,
+                "_contexte": nom != "find" and any(o[:2] in ("-A", "-B", "-C") for o, _ in options)})
+        elif nom not in ("echo", "date", "pwd", "true"):
+            autres += 1
+    echos = bool(re.search(r"(^|[;&\n])\s*(echo|date|pwd)\b", commande or ""))
+    return lectures, recherches, len(recherches) == 1 and not autres and not echos
+
+
+# ------------------------------------------------------------- lignes du journal
+
+ETATS = {"running": "en cours", "pending": "en attente", "cancelled": "annulée", "interrupted": "interrompue",
+         "declined": "refusée"}
+ANTIGRAVITY = re.compile(r"^Showing (.+?)(?:\.$|\.\n|\n|$)")
+
+
+def _lecture(d, sortie):
+    entree, o = d.get("input") or {}, d.get("output")
+    r = {"fichier": entree.get("file_path") or entree.get("path") or entree.get("Path") or "?"}
+    f = o.get("file") if isinstance(o, dict) else None
+    if isinstance(f, dict) and isinstance(f.get("content"), str):
+        debut, lues = f.get("startLine"), f.get("numLines")
+        if debut and lues is not None:
+            r.update(premiere_ligne=debut, derniere_ligne=debut + lues - 1, lignes_du_fichier=f.get("totalLines"))
+        r["caracteres"] = len(f["content"])
+    elif isinstance(o, dict) and o.get("type") not in (None, "text"):
+        r["media"] = {"image": "image", "pdf": "PDF"}.get(o["type"], o["type"])
+    elif isinstance(o, str):
+        m = ANTIGRAVITY.match(o)
+        media = re.search(r"binary file of type ([\w/.+-]+)", o)
+        if m:
+            r["portion"] = m.group(1)
+        if media:
+            r["media"] = media.group(1)
+        else:
+            r["caracteres"] = len(o)
+            numeros = re.findall(r"^ *(\d+)[\t→]", o, re.M)  # sous-agent Claude : texte déjà numéroté
+            if numeros and re.match(r" *\d+[\t→]", o):
+                r.update(premiere_ligne=int(numeros[0]), derniere_ligne=int(numeros[-1]))
+    elif o is not None:
+        r["caracteres"] = len(sortie)
+    return r
+
+
+def _resultats(o, sortie):
+    if isinstance(o, dict):
+        for cle in ("numMatches", "numLines", "numFiles"):
+            if isinstance(o.get(cle), int) and (o[cle] or cle == "numFiles"):
+                return o[cle]
+        for cle in ("filenames", "results", "matches"):
+            if isinstance(o.get(cle), list):
+                return len(o[cle])
+    return None
+
+
+def _action(e, d, recus):
+    """Élément T3 -> mesures de l'action, ou None si ce n'en est pas une (message, réflexion…)."""
+    t, sortie = d.get("type"), sortie_outil(d.get("output"))
+    recu = recus.get((d.get("nativeItemRef") or {}).get("nativeId")) or {}
+    a = {"statut": ETATS.get(d.get("status")) or ("plantée" if e.get("echec") else "réussie"), "duree_s": e.get("duree")}
+    if t == "command_execution":
+        lectures, recherches, seule = analyser(d.get("input"))
+        lignes = [x for x in sortie.split("\n") if x.strip()]
+        for r in recherches:
+            comptable, limite, contexte = r.pop("_comptable"), r.pop("_limite"), r.pop("_contexte")
+            r["resultats"] = None
+            if seule and comptable:
+                trouvees = [x for x in lignes if re.match(r"(?:[^:]+:)?\d+:", x)] if contexte else lignes
+                r["resultats"] = 0 if a["statut"] == "plantée" and re.match(r"(Error: )?Exit code 1\b", sortie) else len(trouvees)
+                if limite and r["resultats"] >= limite:
+                    r["resultats_coupes"] = True
+        code = d.get("exitCode")
+        if code is None:
+            m = re.match(r"(?:Error: )?Exit code (\d+)", sortie)
+            code = int(m.group(1)) if m else None
+        a = {"action": "commande", "commande": d.get("input") or "", **a, "code": code, "caracteres": len(sortie),
+             "lectures": lectures, "recherches": recherches}
+    elif t == "compaction":
+        texte = next((c for n, c in e["sections"] if n == "Résumé gardé"), e.get("texte") or "")
+        a = {"action": "compactage", **a, "contexte_avant": d.get("beforeTokenCount"),
+             "contexte_apres": d.get("afterTokenCount"), "resume": texte or None}
+    elif t in ("file_search", "web_search"):
+        a = {"action": "recherche", "mots": d.get("pattern") or " | ".join(d.get("patterns") or []),
+             "ou": "web" if t == "web_search" else d.get("path") or "", "resultats": len(d.get("results") or []), **a}
+    elif t == "file_change":
+        a = {"action": "modification", "fichier": d.get("fileName") or "?", **a}
+    elif t == "subagent":
+        a = {"action": "sous-agent", "nom": d.get("title") or "Sous-agent", **a}
+    elif t == "dynamic_tool":
+        nom, entree = d.get("toolName") or "outil", d.get("input") if isinstance(d.get("input"), dict) else {}
+        if nom.lower() in ("read", "view_file", "read_file", "notebookread"):
+            a = {"action": "lecture", **_lecture(d, sortie), **a}
+        elif re.search(r"grep|glob|search|find", nom, re.I) and nom != "ToolSearch":
+            mots = next((entree[k] for k in ("pattern", "query", "Query", "Pattern", "regex") if entree.get(k)), "?")
+            a = {"action": "recherche", "outil": nom, "mots": str(mots), "ou": str(entree.get("path") or entree.get("glob") or ""),
+                 "resultats": _resultats(d.get("output"), sortie), **a, "caracteres": len(sortie)}
+        else:
+            a = {"action": "outil", "nom": nom.replace("mcp__", "").replace("__", " · "), **a, "caracteres": len(sortie)}
+    else:
+        return None
+    if recu:
+        a["caracteres_recus"] = recu.get("caracteres")
+        if recu.get("medias"):
+            if a["action"] == "lecture":
+                a.setdefault("media", "image")
+            a.pop("caracteres", None)
+            a.pop("caracteres_recus", None)
+    return a
+
+
+def usage_tour(tour_agent):
+    """Jetons d'un tour selon T3 : (lus, relus du cache, écrits), ou None s'il ne les a pas."""
+    u = tour_agent.get("turnTokenUsage") or {}
+    if u.get("inputTokens") is None:
+        return None
+    relus = u.get("cachedInputTokens") or 0
+    return max(0, u["inputTokens"] - relus), relus, u.get("outputTokens") or 0
+
+
+def usage_appels(appels, debut=None, fin=None):
+    dedans = [a for a in appels if (not debut or a["quand"] >= debut) and (not fin or a["quand"] <= fin)]
+    return tuple(sum(a[k] for a in dedans) for k in ("lus", "relus", "ecrits")) if dedans else None
+
+
+def actions(chat, elements, bruts, recus, appels, tours, tours_agent):
+    """Toutes les lignes du journal pour un fil, dans l'ordre."""
+    lignes, dernieres = [], []
+    numeros = {d["id"]: d.get("ordinal") for d in tours}
+    for e in elements:
+        d = bruts.get(e["id"])
+        a = _action(e, d, recus) if d else None
+        if not a:
+            continue
+        lignes.append({"quand": e["quand"], "chat": chat, "repere": e["ref"], "tour": numeros.get(d.get("runId")), **a})
+        # Le fichier ouvert juste après une recherche : la prochaine lecture, avant toute autre recherche.
+        lus = [a["fichier"]] if a["action"] == "lecture" else [x["fichier"] for x in a.get("lectures", [])]
+        if lus:
+            for r in dernieres:
+                r["fichier_ouvert_apres"], r["ouvert_au_repere"] = lus[0], e["ref"]
+            dernieres = []
+        nouvelles = [lignes[-1]] if a["action"] == "recherche" else a.get("recherches", [])
+        if nouvelles:
+            dernieres = nouvelles
+            for r in nouvelles:
+                r["fichier_ouvert_apres"] = None
+    for x in appels:
+        lignes.append({"quand": x["quand"], "chat": chat, "action": "jetons", "modele": x["modele"], "jetons_lus": x["lus"],
+                       "jetons_relus_du_cache": x["relus"], "jetons_ecrits": x["ecrits"]})
+    demandes = {}
+    for e in elements:
+        if e["genre"] == "utilisateur" and bruts.get(e["id"]):
+            demandes.setdefault(bruts[e["id"]].get("runId"), e)
+    for d in tours:
+        debut, fin = d.get("startedAt") or d.get("requestedAt"), d.get("completedAt")
+        demande = demandes.get(d["id"])
+        lignes.append({"quand": debut, "chat": chat, "action": "début du tour", "tour": d.get("ordinal"),
+                       "demande": demande["texte"] if demande else None, "repere": demande["ref"] if demande else None})
+        if not fin:
+            continue
+        jetons = next((usage_tour(x) for x in tours_agent if usage_tour(x) and debut <= (x.get("startedAt") or "") <= fin), None)
+        source = "T3" if jetons else "journal de Claude"
+        jetons = jetons or usage_appels(appels, debut, fin)
+        lignes.append({"quand": fin, "chat": chat, "action": "fin du tour", "tour": d.get("ordinal"),
+                       "statut": {"completed": "terminé", "interrupted": "interrompu", "failed": "planté"}.get(d.get("status"), d.get("status")),
+                       "duree_s": secondes(debut, fin),
+                       **(dict(zip(("jetons_lus", "jetons_relus_du_cache", "jetons_ecrits"), jetons), source_jetons=source) if jetons else {})})
+    return lignes
+
+
+# ---------------------------------------------------------------------- rendu
+
+def _taille(a):
+    if a.get("media"):
+        return a["media"]
+    if a.get("caracteres") is None:
+        return ""
+    texte, recu = f"{nombre(a['caracteres'])} caractères", a.get("caracteres_recus")
+    if recu is not None and recu < a["caracteres"] * 0.9:
+        texte += f", mais l'IA n'en a reçu que {nombre(recu)}"
+    return texte
+
+
+def _recherche(r):
+    n = r.get("resultats")
+    combien = "nombre de résultats non isolable" if n is None else f"{nombre(n)} résultat{'s' * (n > 1)}" \
+        + (" (liste coupée)" if r.get("resultats_coupes") else "")
+    suite = f"a ouvert ensuite {r['fichier_ouvert_apres']} [{r['ouvert_au_repere']}]" if r.get("fichier_ouvert_apres") \
+        else "aucun fichier ouvert ensuite"
+    return f"« {resume(r['mots'], 200)} »" + (f" dans {resume(r['ou'], 200)}" if r.get("ou") else "") + f" · {combien} · {suite}"
+
+
+def _jetons(a):
+    if a.get("jetons_lus") is None:
+        return "jetons non fournis"
+    return f"jetons : {nombre(a['jetons_lus'])} lus, {nombre(a['jetons_relus_du_cache'])} relus du cache, {nombre(a['jetons_ecrits'])} écrits"
+
+
+def _ligne(a):
+    t = a["action"]
+    temps = duree(a["duree_s"]) if a.get("duree_s") is not None else ""
+    statut = a.get("statut") if a.get("statut") != "réussie" or t == "commande" else ""
+    details, dessous = [], []
+    if t == "lecture":
+        if a.get("premiere_ligne"):
+            total = f" sur {nombre(a['lignes_du_fichier'])}" if a.get("lignes_du_fichier") else ""
+            details.append(f"lignes {a['premiere_ligne']} à {a['derniere_ligne']}{total}")
+        details += [a.get("portion"), _taille(a), statut]
+        tete = f"Lecture : {a['fichier']}"
+    elif t == "recherche":
+        tete, details = f"Recherche : {_recherche(a)}", [statut]
+    elif t == "commande":
+        tete = f"Commande : `{resume(a['commande'], 300).replace('`', chr(39))}`"
+        code = f" (code {a['code']})" if a.get("code") else ""
+        details = [temps, a["statut"] + code, "affiché : " + (_taille(a) or "rien")]
+        dessous = [f"a lu {x['fichier']} ({x['portion']})" for x in a["lectures"]] \
+            + [f"a cherché {_recherche(x)}" for x in a["recherches"]]
+    elif t == "compactage":
+        tete = f"Compactage : contexte de {nombre(a['contexte_avant'])} à {nombre(a['contexte_apres'])} jetons"
+        details = [temps, f"résumé gardé : {nombre(a['resume_caracteres'])} caractères, dans `{a['resume_fichier']}`"
+                   if a.get("resume_fichier") else "résumé non disponible"]
+    elif t == "jetons":
+        tete = _jetons(a)[0].upper() + _jetons(a)[1:]
+    elif t == "début du tour":
+        tete = f"DÉBUT DU TOUR {a['tour']}" + (f" : {resume(a['demande'], 200)}" if a.get("demande") else "")
+    elif t == "fin du tour":
+        tete, details = f"FIN DU TOUR {a['tour']}", [a["statut"], temps, _jetons(a)]
+    elif t == "modification":
+        tete, details = f"Modification : {a['fichier']}", [statut]
+    elif t == "sous-agent":
+        tete, details = f"Sous-agent : {a['nom']}", [temps, statut]
+    else:
+        tete, details = f"Outil : {a['nom']}", [temps, _taille(a), statut]
+    repere = a.get("repere") or a["chat"]
+    return [f"- {heure(a['quand'])} [{repere}] " + " · ".join(x for x in [tete, *details] if x)] + [f"  - {x}" for x in dessous]
+
+
+def rediger(titre, chats, lignes):
+    """(journal.md, journal.jsonl) à partir des lignes de tous les fils."""
+    lignes = sorted((a for a in lignes if a.get("quand")), key=lambda a: a["quand"])
+    l = [f"# Journal des actions : {titre}", "",
+         "Une ligne par action, tous fils mélangés, dans l'ordre. Le même contenu, filtrable, est dans `journal.jsonl`.",
+         "Ce journal est fait de l'extérieur, après coup : rien n'a été ajouté au contexte de l'IA.", "",
+         "Entre crochets, le chat qui a agi (et le repère de l'étape dans son déroulé) :", ""]
+    l += [f"- `{k}` : {v}" for k, v in chats.items()]
+    l += ["", "- **Caractères** : la taille de ce que l'action a renvoyé. Claude coupe les sorties trop longues : quand l'IA "
+          "en a reçu nettement moins, c'est écrit.",
+          "- **Jetons** : une ligne par réponse de l'IA (Claude seulement), et le total à chaque fin de tour. « Lus » = nouveaux, "
+          "« relus du cache » = déjà envoyés avant et refacturés moins cher.",
+          "- **a lu / a cherché** sous une commande : déduit du texte de la commande (`cat`, `sed`, `grep`…). Les fichiers "
+          "désignés par une variable n'y sont pas, et le nombre de résultats n'est donné que si la commande ne fait que chercher.", ""]
+    jour = None
+    for a in lignes:
+        j = heure(a["quand"], "%d/%m/%Y")
+        if j != jour:
+            l += ["", f"## {j}", ""]
+            jour = j
+        l += _ligne(a)
+    brut = []
+    for a in lignes:
+        d = local(a["quand"])
+        brut.append(json.dumps({"heure": d.isoformat(timespec="seconds") if d else a["quand"],
+                                **{k: v for k, v in a.items() if k != "quand"}}, ensure_ascii=False))
+    return "\n".join(l) + "\n", "\n".join(brut) + "\n"

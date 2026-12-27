@@ -1,0 +1,1190 @@
+"""T3 Chat Saver : capture en continu les conversations de T3 Code.
+
+- lit la base de T3 en LECTURE SEULE (~/.t3/userdata/statev2.sqlite) ;
+- garde sa propre archive (donnees/archive.sqlite), car T3 purge son journal ;
+- écrit un dossier lisible par conversation (conversations/) ;
+- sert l'interface sur http://127.0.0.1:<port> et copie les dossiers là où tu veux (NAS, cloud, disque).
+
+Aucune dépendance : Python 3.11+ suffit.
+"""
+import argparse
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import horloge
+import journal
+import maj
+from commun import duree, en_texte, heure, local, nombre, resume, secondes, sortie_outil
+
+ICI = Path(__file__).resolve().parent
+T3 = Path.home() / ".t3" / "userdata"
+VERSION = "1.1.0"  # modifié par release.py
+MARQUE = "t3-chat-saver"
+TITRE = "T3 Chat Saver"
+PROJ = "orchestration_v2_projection_"
+log = logging.getLogger(MARQUE)
+
+# genre d'entité -> (table T3, colonne id, colonne du fil)
+TABLES = {
+    "fil": ("threads", "thread_id", "thread_id"),
+    "element": ("turn_items", "turn_item_id", "thread_id"),
+    "message": ("messages", "message_id", "thread_id"),
+    "tour": ("runs", "run_id", "thread_id"),
+    "tour_agent": ("provider_turns", "provider_turn_id", "thread_id"),
+    "sous_agent": ("subagents", "subagent_id", "thread_id"),
+    "plan": ("plans", "plan_id", "thread_id"),
+    "demande": ("runtime_requests", "runtime_request_id", "thread_id"),
+    "passage": ("context_handoffs", "context_handoff_id", "thread_id"),
+    "fil_agent": ("provider_threads", "provider_thread_id", "thread_id"),
+    "transfert": ("context_transfers", "context_transfer_id", "source_thread_id"),
+}
+EVENEMENTS = {
+    "turn-item": "element", "message": "message", "run": "tour", "subagent": "sous_agent",
+    "plan": "plan", "runtime-request": "demande", "context-handoff": "passage",
+}
+CONTENU = ("output", "text", "prompt", "result", "summary", "markdown", "input",
+           "diffStr", "oldStr", "newStr")
+OMISSIONS = ("outputExpired", "outputOmitted", "textOmitted", "promptOmitted", "resultOmitted")
+ACTIFS = {"preparing", "starting", "running", "waiting", "queued", "pending"}
+
+
+# ---------------------------------------------------------------- utilitaires
+
+def maintenant():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def nom_fichier(texte, maxi=60):
+    texte = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", texte or "")
+    texte = re.sub(r"\s+", " ", texte).strip()[:maxi].strip(" .")
+    return texte or "Sans titre"
+
+
+def court(ident):
+    """Identifiant court et stable d'un fil."""
+    if re.match(r"^[0-9a-f]{8}-", ident):
+        return ident[:8]
+    return hashlib.sha1(ident.encode()).hexdigest()[:8]
+
+
+# -------------------------------------------------------------------- archive
+
+class Archive:
+    def __init__(self, dossier):
+        dossier.mkdir(parents=True, exist_ok=True)
+        self.chemin = dossier / "archive.sqlite"
+        with closing(self.ouvrir()) as c, c:
+            c.execute("pragma journal_mode=wal")
+            c.execute("""create table if not exists entites(
+                genre text, id text, fil text, rev integer, supprime integer default 0,
+                json text, maj text, primary key(genre, id))""")
+            c.execute("create index if not exists i_fil on entites(fil, genre, rev)")
+            c.execute("create table if not exists meta(cle text primary key, valeur text)")
+
+    def ouvrir(self):
+        c = sqlite3.connect(self.chemin, timeout=30)
+        c.row_factory = sqlite3.Row
+        return c
+
+
+def lire_meta(c, cle, defaut=None):
+    r = c.execute("select valeur from meta where cle=?", (cle,)).fetchone()
+    return json.loads(r[0]) if r else defaut
+
+
+def ecrire_meta(c, cle, valeur):
+    c.execute("insert or replace into meta values(?,?)", (cle, json.dumps(valeur, ensure_ascii=False)))
+
+
+def fusionner(ancien, nouveau):
+    """Prend la nouvelle version sans jamais perdre un contenu que T3 a vidé depuis."""
+    if not ancien:
+        return nouveau
+    res = dict(nouveau)
+    for cle in CONTENU:
+        vide = res.get(cle) in (None, "")
+        expire = cle == "output" and (nouveau.get("outputExpired") or nouveau.get("outputOmitted")) \
+            and not (ancien.get("outputExpired") or ancien.get("outputOmitted"))
+        if (vide or expire) and ancien.get(cle) not in (None, ""):
+            res[cle] = ancien[cle]
+            for drapeau in OMISSIONS:
+                if drapeau.startswith(cle) and drapeau not in ancien:
+                    res.pop(drapeau, None)
+    return res
+
+
+# -------------------------------------------------------------------- capture
+
+class Capture:
+    """Recopie la base de T3 dans l'archive, par petits incréments."""
+
+    SUIVIS = {"title": "Titre", "runtimeMode": "Permissions", "interactionMode": "Mode",
+              "branch": "Branche", "worktreePath": "Dossier de travail"}
+
+    def __init__(self, archive, source, sessions=journal.SESSIONS):
+        self.archive, self.source = archive, source
+        self.sessions, self.presse = journal.Sessions(sessions), False
+        self.complet = True
+        self.erreur = None
+        self.derniere = None
+
+    def _poser(self, c, genre, ident, fil, donnees, supprime=0):
+        r = c.execute("select json, supprime from entites where genre=? and id=?", (genre, ident)).fetchone()
+        if r:
+            donnees = fusionner(json.loads(r["json"]), donnees)
+        texte = json.dumps(donnees, ensure_ascii=False, sort_keys=True)
+        if r and r["json"] == texte and r["supprime"] == supprime:
+            return False
+        self.rev += 1
+        c.execute("insert or replace into entites values(?,?,?,?,?,?,?)",
+                  (genre, ident, fil, self.rev, supprime, texte, donnees.get("updatedAt")))
+        return True
+
+    def _fil(self, c, donnees, quand, seq):
+        """Note les changements de titre, de mode, etc. avant de mettre le fil à jour."""
+        r = c.execute("select json from entites where genre='fil' and id=?", (donnees["id"],)).fetchone()
+        if r and seq:
+            avant = json.loads(r[0])
+            for cle, nom in self.SUIVIS.items():
+                if cle in donnees and avant.get(cle) != donnees[cle]:
+                    self._poser(c, "historique", f"{seq}:{cle}", donnees["id"], {
+                        "quand": quand, "champ": nom, "avant": avant.get(cle), "apres": donnees[cle]})
+        self._poser(c, "fil", donnees["id"], donnees["id"], donnees)
+
+    def passer(self):
+        """Une passe. Renvoie les fils modifiés."""
+        if not self.source.exists():
+            self.erreur = f"Base de T3 introuvable : {self.source}"
+            return set()
+        uri = "file:" + urllib.parse.quote(self.source.as_posix(), safe="/:") + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as s, closing(self.archive.ouvrir()) as c:
+            curseur = lire_meta(c, "curseur", 0)
+            fin = s.execute("select max(sequence) from orchestration_events").fetchone()[0] or 0
+            if fin < curseur:  # base T3 recréée
+                curseur, self.complet = 0, True
+            touches = set()
+            if fin != curseur or self.complet:
+                with c:
+                    touches = self._recopier(s, c, curseur, fin)
+            with c:
+                touches |= self._ecouter(c)
+        self.complet, self.erreur, self.derniere = False, None, maintenant()
+        return touches
+
+    def _recopier(self, s, c, curseur, fin):
+        self.rev = lire_meta(c, "rev", 0)
+        touches, elements = set(), {}
+        requete = """select sequence, aggregate_kind, stream_id, event_type, occurred_at, payload_json
+                     from orchestration_events where sequence>? and sequence<=? order by sequence"""
+        for seq, agregat, flux, type_, quand, brut in s.execute(requete, (curseur, fin)):
+            if agregat != "thread":
+                continue
+            touches.add(flux)
+            famille = type_.split(".")[0]
+            try:
+                d = json.loads(brut)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or not d.get("id"):
+                continue
+            if famille == "thread" and "lineage" in d:
+                self._fil(c, d, quand, seq)
+            elif famille in EVENEMENTS and d.get("threadId"):
+                self._poser(c, EVENEMENTS[famille], d["id"], d["threadId"], d)
+                if famille == "turn-item":
+                    elements.setdefault(d["threadId"], set()).add(d["id"])
+
+        # Les projections de T3 font foi : on relit l'état actuel des fils touchés.
+        fils = [r[0] for r in s.execute(f"select thread_id from {PROJ}threads")] if self.complet else touches
+        for fil in fils:
+            present = s.execute(f"select 1 from {PROJ}threads where thread_id=?", (fil,)).fetchone()
+            for genre, (table, col_id, col_fil) in TABLES.items():
+                sql = f"select {col_id}, payload_json from {PROJ}{table} where {col_fil}=?"
+                try:
+                    if genre == "element" and not self.complet:
+                        lignes = []
+                        for i in elements.get(fil, ()):
+                            lignes += s.execute(sql + f" and {col_id}=?", (fil, i)).fetchall()
+                    else:
+                        lignes = s.execute(sql, (fil,)).fetchall()
+                except sqlite3.OperationalError as e:
+                    if "no such" not in str(e):
+                        raise
+                    log.warning("table T3 ignorée (%s) : %s", table, e)
+                    continue
+                for ident, brut in lignes:
+                    self._poser(c, genre, ident, fil, json.loads(brut))
+            if present:
+                self._marquer_retires(s, c, fil)
+        for (p, titre, racine) in s.execute("select project_id, title, workspace_root from projection_projects"):
+            self._poser(c, "projet", p, "", {"titre": titre, "dossier": racine})
+        ecrire_meta(c, "rev", self.rev)
+        ecrire_meta(c, "curseur", fin)
+        return set(fils) | touches
+
+    def _ecouter(self, c):
+        """Mesures que T3 ne garde pas, prises dans les journaux de session de Claude."""
+        self.rev, avant = lire_meta(c, "rev", 0), lire_meta(c, "rev", 0)
+        force, self.presse = self.presse, False
+        touches = self.sessions.passer(
+            lambda genre: [d for _, d in entites(c, genre)], lambda cle: lire_meta(c, cle),
+            lambda cle, v: ecrire_meta(c, cle, v), lambda *a: self._poser(c, *a), force)
+        if self.rev != avant:
+            ecrire_meta(c, "rev", self.rev)
+        return touches
+
+    def _marquer_retires(self, s, c, fil):
+        """Un élément annulé dans T3 (retour en arrière) reste dans l'archive, signalé comme tel."""
+        vivants = {r[0] for r in s.execute(f"select turn_item_id from {PROJ}turn_items where thread_id=?", (fil,))}
+        for r in c.execute("select id, supprime from entites where fil=? and genre='element'", (fil,)).fetchall():
+            etat = 0 if r["id"] in vivants else 1
+            if etat != r["supprime"]:
+                self.rev += 1
+                c.execute("update entites set supprime=?, rev=? where genre='element' and id=?",
+                          (etat, self.rev, r["id"]))
+
+
+# ------------------------------------------------------- lecture de l'archive
+
+def entites(c, genre, fil=None):
+    sql, args = "select id, fil, rev, supprime, json from entites where genre=?", [genre]
+    if fil is not None:
+        sql += " and fil=?"
+        args.append(fil)
+    return [(r, json.loads(r["json"])) for r in c.execute(sql, args)]
+
+
+def modele(sel):
+    if not sel:
+        return ""
+    options = ", ".join(str(o.get("value")) for o in sel.get("options") or [] if isinstance(o, dict))
+    base = f"{sel.get('instanceId', '?')} · {sel.get('model', '?')}"
+    return base + (f" ({options})" if options else "")
+
+
+def conversations(c):
+    """Conversations principales, chacune avec ses sous-agents."""
+    projets = {r["id"]: "Sans projet" if d["titre"] == "No project" else d["titre"] for r, d in entites(c, "projet")}
+    fils = {r["id"]: d for r, d in entites(c, "fil")}
+    actifs = {r["fil"] for r, d in entites(c, "tour") if d.get("status") in ACTIFS}
+    stats = {r[0]: (r[1], r[2], r[3]) for r in c.execute(
+        """select fil, max(rev), sum(genre='element'), max(case when genre in ('element', 'message') then maj end)
+           from entites where fil<>'' group by fil""")}
+
+    def racine(i):
+        vus = set()
+        while i not in vus:
+            vus.add(i)
+            ligne = fils[i].get("lineage") or {}
+            parent = ligne.get("parentThreadId")
+            if ligne.get("relationshipToParent") != "subagent" or parent not in fils:
+                break
+            i = parent
+        return i
+
+    res = {}
+    for i, d in fils.items():
+        rev, nb, maj = stats.get(i, (0, 0, None))
+        info = {"id": i, "titre": d.get("title") or "Sans titre", "projet": projets.get(d.get("projectId"), "Sans projet"),
+                "projet_id": d.get("projectId") or "",
+                "modele": modele(d.get("modelSelection")), "cree": d.get("createdAt"), "maj": maj or d.get("updatedAt"),
+                "actif": i in actifs, "nb": nb or 0, "rev": rev,
+                "supprime": bool(d.get("deletedAt")), "archive": bool(d.get("archivedAt"))}
+        res[i] = info
+    racines = {}
+    for i, info in res.items():
+        r = racine(i)
+        if r == i:
+            racines.setdefault(i, info).setdefault("sous", [])
+        else:
+            racines.setdefault(r, res[r]).setdefault("sous", []).append(info)
+    for conv in racines.values():
+        conv["sous"].sort(key=lambda x: x["cree"] or "")
+        conv["rev_totale"] = max([conv["rev"]] + [x["rev"] for x in conv["sous"]])
+        conv["derniere"] = max([conv["maj"] or ""] + [x["maj"] or "" for x in conv["sous"]])
+        conv["dossier"] = f"{nom_fichier(conv['projet'])}/{heure(conv['cree'], '%Y-%m-%d')} {nom_fichier(conv['titre'])} ({court(conv['id'])})"
+        envoi = lire_meta(c, "envoi:" + conv["id"])
+        conv["envoi"] = envoi and {"date": envoi["date"], "a_jour": envoi["rev"] >= conv["rev_totale"]}
+    return sorted(racines.values(), key=lambda x: x["derniere"], reverse=True)
+
+
+def normaliser(d):
+    """Élément T3 -> forme commune à l'interface et aux documents."""
+    t = d.get("type") or "?"
+    e = {"genre": "systeme", "titre": d.get("title") or t, "texte": "", "sections": [], "lien": None}
+
+    def section(nom, contenu):
+        contenu = en_texte(contenu)
+        if contenu.strip():
+            e["sections"].append([nom, contenu])
+
+    if t == "user_message":
+        agent = d.get("createdBy") == "agent"
+        e.update(genre="utilisateur", titre="Consigne de l'agent principal" if agent else "Toi", texte=d.get("text") or "")
+        if d.get("inputIntent") in ("steer", "promoted_queued_to_steer"):
+            e["titre"] += " (en cours de route)"
+        noms = [a.get("name") or a.get("id") or "fichier" for a in d.get("attachments") or [] if isinstance(a, dict)]
+        if noms:
+            section("Pièces jointes", "\n".join(noms))
+    elif t == "assistant_message":
+        e.update(genre="agent", titre="Agent", texte=d.get("text") or "")
+    elif t == "reasoning":
+        e.update(genre="reflexion", titre="Réflexion", texte=d.get("text") or "")
+    elif t == "command_execution":
+        commande = d.get("input") or ""
+        e.update(genre="commande", titre=d.get("description") or commande.strip().split("\n")[0][:160] or "Commande")
+        section("Commande", commande)
+        section("Sortie", d.get("output"))
+        if d.get("exitCode") not in (None, 0):
+            e["titre"] += f" (code {d['exitCode']})"
+    elif t == "dynamic_tool":
+        nom, entree = d.get("toolName") or "outil", d.get("input")
+        if nom.endswith("send_to_user") and isinstance(entree, dict) and isinstance(entree.get("message"), str):
+            e.update(genre="agent", titre="Agent (message envoyé)", texte=entree["message"])
+        else:
+            joli = nom.replace("mcp__", "").replace("__", " · ")
+            e.update(genre="outil", titre=d.get("title") or joli)
+            if joli.split(" ")[0] not in e["titre"]:
+                e["titre"] = f"{joli} : {e['titre']}"
+            section("Entrée", entree)
+            section("Sortie", sortie_outil(d.get("output")))
+    elif t == "file_change":
+        e.update(genre="fichier", titre=d.get("fileName") or "Fichier modifié")
+        if d.get("additions") is not None or d.get("deletions") is not None:
+            e["titre"] += f"  +{d.get('additions') or 0} −{d.get('deletions') or 0}"
+        section("Différences", d.get("diffStr"))
+        if not d.get("diffStr"):
+            section("Avant", d.get("oldStr"))
+            section("Après", d.get("newStr"))
+        if len(d.get("changes") or []) > 1:
+            section("Fichiers", "\n".join(f"{x.get('operation')} {x.get('path')}" for x in d["changes"]))
+    elif t in ("file_search", "web_search"):
+        motifs = d.get("pattern") or " | ".join(d.get("patterns") or [])
+        e.update(genre="outil", titre=("Recherche web : " if t == "web_search" else "Recherche : ") + motifs)
+        section("Résultats", "\n".join(
+            " ".join(str(x[k]) for k in ("title", "url", "fileName", "line", "snippet", "preview") if x.get(k))
+            for x in d.get("results") or []))
+    elif t == "subagent":
+        e.update(genre="sousagent", titre=d.get("title") or "Sous-agent", lien=d.get("childThreadId"),
+                 texte=f"Lancé sur **{d.get('providerInstanceId') or d.get('driver')}**")
+        section("Consigne", d.get("prompt"))
+        section("Résultat", d.get("result"))
+    elif t == "compaction":
+        e.update(genre="compactage", titre="Contexte compacté")
+        if d.get("beforeTokenCount") or d.get("afterTokenCount"):
+            e["titre"] += f" : {nombre(d.get('beforeTokenCount'))} → {nombre(d.get('afterTokenCount'))} jetons"
+        e["texte"] = d.get("summary") or ""
+    elif t == "handoff":
+        avant = ", ".join(modele(m) for m in d.get("fromModelSelections") or []) \
+            or ", ".join(d.get("fromProviderInstanceIds") or [])
+        apres = " · ".join(x for x in (d.get("toProviderInstanceId"), d.get("toModel")) if x)
+        e.update(genre="changement", titre=f"Passage de relais : {avant} → {apres}", texte=d.get("summary") or "")
+    elif t in ("fork", "thread_created"):
+        e.update(genre="changement", lien=d.get("targetThreadId"),
+                 titre="Conversation dupliquée" if t == "fork" else "Nouvelle conversation créée par l'agent")
+    elif t in ("proposed_plan", "todo_list"):
+        e.update(genre="plan", titre="Plan proposé" if t == "proposed_plan" else "Liste de tâches")
+        coche = {"completed": "[x]", "running": "[~]"}
+        etapes = "\n".join(f"- {coche.get(x.get('status'), '[ ]')} {x.get('text')}" for x in d.get("steps") or [])
+        e["texte"] = "\n\n".join(x for x in (d.get("markdown"), d.get("explanation"), etapes) if x)
+    elif t == "user_input_request":
+        e.update(genre="question", titre="Question posée")
+        e["texte"] = "\n\n".join(
+            f"**{q.get('question')}**\n" + "\n".join(
+                f"- {o.get('label')} : {o.get('description')}" for o in q.get("options") or [])
+            for q in d.get("questions") or [])
+        section("Réponse", d.get("questionAnswer"))
+    elif t == "approval_request":
+        e.update(genre="question", titre=f"Autorisation demandée ({d.get('requestKind') or '?'})",
+                 texte="\n\n".join(x for x in (d.get("prompt"), d.get("reason")) if x))
+    elif t == "notification":
+        e.update(genre="systeme", titre=d.get("summary") or "Notification")
+        section("Détail", d.get("detail"))
+    elif t == "error":
+        echec = d.get("failure") or {}
+        e.update(genre="erreur", titre=f"Erreur ({echec.get('class', '?')})", texte=echec.get("message") or "")
+    elif t in ("system_notice", "run_interrupt_request", "run_interrupt_result"):
+        e.update(genre="erreur" if d.get("level") == "error" else "systeme", titre=d.get("message") or t)
+    elif t == "checkpoint":
+        fichiers = d.get("files") or []
+        e.update(genre="etape", titre="Point de sauvegarde" + (f" : {len(fichiers)} fichier(s)" if fichiers else ""))
+        section("Fichiers", "\n".join(
+            f"{f.get('kind')} {f.get('path')}  +{f.get('additions')} −{f.get('deletions')}" for f in fichiers))
+    else:  # type inconnu (nouvelle version de T3) : on garde tout
+        section("Données brutes", d)
+    e["echec"] = d.get("status") == "failed" or bool(d.get("outputIndicatesFailure")) \
+        or d.get("exitCode") not in (None, 0) or e["genre"] == "erreur"
+    if t == "command_execution" and d.get("input"):
+        e["action"] = "commande : " + " ".join(d["input"].split())
+    elif t == "dynamic_tool" and isinstance(d.get("input"), dict):
+        cible = d["input"].get("file_path") or d["input"].get("path")
+        e["action"] = f"{d.get('toolName')} : {cible}" if cible else None
+    if d.get("outputExpired"):
+        e["titre"] += " (sortie déjà effacée par T3 avant la capture)"
+    return e
+
+
+def deroule(c, fil, bruts=None):
+    """Tous les éléments d'un fil, dans l'ordre chronologique. `bruts` reçoit les données d'origine."""
+    lignes, vus = [], set()
+    recus = {r["id"]: d for r, d in entites(c, "recu", fil)}
+    resumes = [(r["rev"], d) for r, d in entites(c, "resume", fil)]
+    for r, d in entites(c, "element", fil):
+        e = normaliser(d)
+        quand = d.get("startedAt") or d.get("updatedAt") or ""
+        e.update(id=r["id"], rev=r["rev"], quand=quand, statut=d.get("status"), retire=bool(r["supprime"]),
+                 imbrique=bool(d.get("parentItemId")), tri=(quand, d.get("ordinal") or 0))
+        if d.get("startedAt") and d.get("completedAt"):
+            e["duree"] = secondes(d["startedAt"], d["completedAt"])
+        recu = recus.get((d.get("nativeItemRef") or {}).get("nativeId"))
+        if recu:
+            e["recu"] = recu["caracteres"]
+        if d.get("type") == "compaction" and resumes and not e["texte"]:
+            ecart = lambda x: abs(secondes(d.get("completedAt") or quand, x[1]["quand"]) or 0)
+            rev, proche = min(resumes, key=ecart)
+            if ecart((rev, proche)) < 120:
+                e["sections"].append(["Résumé gardé", proche["texte"]])
+                e["rev"] = max(e["rev"], rev)
+        if bruts is not None:
+            bruts[r["id"]] = d
+        lignes.append(e)
+        vus.add(d.get("messageId"))
+        vus.add(urllib.parse.unquote(r["id"].removeprefix("turn-item:message:")))
+
+    # Messages en file d'attente, pas encore transformés en éléments.
+    for r, d in entites(c, "message", fil):
+        if r["id"] not in vus and d.get("text"):
+            lignes.append({"id": "m:" + r["id"], "rev": r["rev"], "quand": d.get("createdAt") or "",
+                           "genre": "utilisateur" if d.get("role") == "user" else "agent",
+                           "titre": "Message en attente" if d.get("role") == "user" else "Agent",
+                           "texte": d["text"], "sections": [], "lien": None, "statut": None, "retire": False,
+                           "imbrique": False, "tri": (d.get("createdAt") or "", -1)})
+
+    # Changements d'agent ou de modèle, déduits d'un tour à l'autre.
+    precedent = None
+    for r, d in sorted(entites(c, "tour", fil), key=lambda x: x[1].get("ordinal") or 0):
+        actuel = modele(d.get("modelSelection"))
+        if actuel and actuel != precedent:
+            quand = d.get("requestedAt") or ""
+            lignes.append({"id": "a:" + r["id"], "rev": r["rev"], "quand": quand, "genre": "changement",
+                           "titre": f"Changement d'agent : {precedent} → {actuel}" if precedent else f"Agent : {actuel}",
+                           "texte": "", "sections": [], "lien": None, "statut": None, "retire": False,
+                           "imbrique": False, "tri": (quand, -2)})
+        precedent = actuel or precedent
+    for r, d in entites(c, "historique", fil):
+        lignes.append({"id": "h:" + r["id"], "rev": r["rev"], "quand": d["quand"], "genre": "systeme",
+                       "titre": f"{d['champ']} : {d['avant'] or 'aucun'} → {d['apres'] or 'aucun'}", "texte": "",
+                       "sections": [], "lien": None, "statut": None, "retire": False, "imbrique": False,
+                       "tri": (d["quand"], -1)})
+    lignes.sort(key=lambda x: x["tri"])
+    return lignes
+
+
+def jetons(c, fil):
+    """Total du fil. Quand T3 n'a pas compté un tour (interrompu, en cours), on additionne les appels de Claude."""
+    appels, tours = [d for _, d in entites(c, "appel", fil)], [d for _, d in entites(c, "tour_agent", fil)]
+    if tours:
+        usages = [journal.usage_tour(d) or journal.usage_appels(appels, d.get("startedAt"), d.get("completedAt")) for d in tours]
+    else:
+        usages = [journal.usage_appels(appels)]
+    lus, relus, ecrits = (sum(u[k] for u in usages if u) for k in range(3))
+    return {"entree": lus + relus, "sortie": ecrits, "cache": relus}
+
+
+# ------------------------------------------------------------------ documents
+
+def poids(e):
+    """Caractères renvoyés à l'agent par cette étape."""
+    if e.get("recu") is not None:
+        return e["recu"]
+    return sum(len(t) for n, t in e["sections"] if n in ("Sortie", "Résultats", "Résultat"))
+
+
+def mesurer(c, info):
+    tours = [d for _, d in entites(c, "tour", info["id"])]
+    actif = 0
+    for d in tours:
+        a, b = local(d.get("startedAt")), local(d.get("completedAt"))
+        if a and b:
+            actif += (b - a).total_seconds()
+    return {"tours": len(tours), "actif": actif, "jetons": jetons(c, info["id"])}
+
+
+def bilan(conv, fils, noms, mesures):
+    """Page d'entrée de l'export, pensée pour une IA chargée d'optimiser la façon de travailler."""
+    tous = [e for i in noms for e in fils[i]]
+    infos = [conv] + conv["sous"]
+    en_cours = [x["titre"] for x in infos if x["actif"]]
+    l = [f"# Bilan : {conv['titre']}", "",
+         "Export d'une conversation avec un agent de code (T3 Code), fait pour repérer ce qui peut être optimisé : "
+         "temps perdu, contexte gaspillé, erreurs, travail refait, consignes mal comprises.", "",
+         "## Comment lire ce dossier", "",
+         "1. Ce fichier : les chiffres et les points à regarder. Ce sont des mesures, pas des conclusions.",
+         "2. `journal.md` : une ligne par action (lecture, recherche, commande, compactage, jetons), tous fils mélangés, "
+         "avec l'heure, la durée et la taille. `journal.jsonl` : le même, à filtrer par script.",
+         "3. `conversation.md` : le déroulé complet du fil principal, dans l'ordre.",
+         "4. `sous-agents/` : un déroulé par sous-agent.",
+         "5. `sorties/` : le texte entier des sorties trop longues pour le déroulé. À ouvrir au besoin.",
+         "6. `donnees-brutes.jsonl` : tout ce que T3 a enregistré. Volumineux, à interroger par recherche plutôt qu'à lire.",
+         "", "Chaque étape a un repère : `P-012` est la 12e du fil principal, `S2-005` la 5e du sous-agent 2. "
+         "Cherche `[P-012]` pour la retrouver, et cite ces repères dans ton analyse. Les heures sont locales.", ""]
+    if en_cours:
+        l += [f"**Attention, export pris en cours de route** : {', '.join(en_cours)} travaillait encore.", ""]
+
+    l += ["## Vue d'ensemble", "", f"- Projet : {conv['projet']}",
+          f"- Du {heure(conv['cree'], '%d/%m/%Y %H:%M')} au {heure(conv['derniere'], '%d/%m/%Y %H:%M')}", "",
+          "| Fil | Fichier | Agent | Tours | Temps actif (tours finis) | Étapes | Échecs | Compactages | Jetons lus | dont cache | Jetons écrits |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for n, x in enumerate(infos):
+        m, es, j = mesures[x["id"]], fils[x["id"]], mesures[x["id"]]["jetons"]
+        chiffres = [nombre(j[k]) if j["entree"] or j["sortie"] else "non fourni" for k in ("entree", "cache", "sortie")]
+        l.append(f"| {'S%d' % n if n else 'P'} {resume(x['titre'], 70)} | `{noms[x['id']]}` | {x['modele']} | {m['tours']} | {duree(m['actif'])} "
+                 f"| {len(es)} | {sum(bool(e.get('echec')) for e in es)} | {sum(e['genre'] == 'compactage' for e in es)} "
+                 f"| {' | '.join(chiffres)} |")
+    l.append("")
+
+    def liste(titre, note, lignes, vide):
+        l.extend([f"## {titre}", ""] + ([note, ""] if note and lignes else []) + (lignes or [vide]) + [""])
+
+    liste("Demandes de l'utilisateur", "Une demande qui corrige la précédente signale souvent une consigne mal comprise.",
+          [f"- [{e['ref']}] {heure(e['quand'])} : {resume(e['texte'], 400)}" for e in fils[conv["id"]] if e["genre"] == "utilisateur"],
+          "Aucune.")
+    liste("Changements d'agent et compactages",
+          "Un compactage efface le détail du contexte : regarde ce que l'agent relit ou refait juste après.",
+          [f"- [{e['ref']}] {heure(e['quand'])} : {e['titre']}" for e in tous if e["genre"] in ("compactage", "changement")], "Aucun.")
+    liste("Échecs et erreurs", None,
+          [f"- [{e['ref']}] {heure(e['quand'])} : {resume(e['titre'])}"
+           + (f". Fin de la sortie : `{resume(e['sections'][-1][1][-200:], 200).replace('`', chr(39))}`" if e["sections"] else
+              f" : {resume(e['texte'], 200)}" if e["texte"] else "")
+           for e in tous if e.get("echec")], "Aucun.")
+
+    lents = sorted((e for e in tous if (e.get("duree") or 0) >= 5), key=lambda e: -e["duree"])[:15]
+    liste("Étapes les plus lentes", "Des étapes peuvent tourner en parallèle, ces durées ne s'additionnent donc pas.",
+          [f"- [{e['ref']}] {duree(e['duree'])} : {e['genre']}, {resume(e['titre'])}" for e in lents], "Rien au-dessus de 5 secondes.")
+    lourds = sorted((e for e in tous if poids(e) >= 2000), key=lambda e: -poids(e))[:15]
+    liste("Sorties les plus lourdes", "Tailles en caractères (environ 4 par jeton). Elles remplissent le contexte de l'agent.",
+          [f"- [{e['ref']}] {nombre(poids(e))} : {e['genre']}, {resume(e['titre'])}" for e in lourds], "Rien au-dessus de 2 000 caractères.")
+
+    affiche = lambda e: sum(len(t) for n, t in e["sections"] if n == "Sortie")
+    coupes = sorted((e for e in tous if e["genre"] == "commande" and e.get("recu") is not None and e["recu"] < affiche(e) * 0.9),
+                    key=lambda e: e["recu"] - affiche(e))[:20]
+    liste("Sorties coupées avant d'arriver à l'IA", "La commande a tout affiché, mais l'IA n'en a reçu qu'un extrait. "
+          "Regarde si elle a dû relire la suite.",
+          [f"- [{e['ref']}] {nombre(affiche(e))} caractères affichés, {nombre(e['recu'])} reçus : {resume(e['titre'])}"
+           for e in coupes], "Aucune.")
+
+    groupes = {}
+    for i in noms:
+        for e in fils[i]:
+            if e.get("action"):
+                groupes.setdefault((i, e["action"]), []).append(e)
+    refaits = sorted((g for g in groupes.items() if len(g[1]) > 1), key=lambda g: -sum(map(poids, g[1])))[:20]
+    liste("Actions répétées dans un même fil", "Même commande, ou même fichier ouvert plusieurs fois. "
+          "C'est parfois voulu (autre passage du fichier, vérification après modification).",
+          [f"- {len(es)} fois, {nombre(sum(map(poids, es)))} caractères au total : {resume(a)} "
+           f"({', '.join(e['ref'] for e in es[:8])}{'…' if len(es) > 8 else ''})" for (_, a), es in refaits], "Aucune.")
+    paroles = [e for e in fils[conv["id"]] if e["genre"] == "agent"]
+    l += ["## Dernier message de l'agent", ""]
+    l += [f"[{paroles[-1]['ref']}] {heure(paroles[-1]['quand'])}", "", paroles[-1]["texte"], ""] if paroles else ["Aucun.", ""]
+    return "\n".join(l)
+
+
+def ecrire_si_change(chemin, contenu):
+    donnees = contenu.encode("utf-8", "replace")
+    try:
+        if chemin.stat().st_size == len(donnees) and chemin.read_bytes() == donnees:
+            return
+    except OSError:
+        pass
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    tmp = chemin.with_name(chemin.name + ".tmp")
+    tmp.write_bytes(donnees)
+    os.replace(tmp, chemin)
+
+
+def dossier_existant(base, ident, voulu):
+    """Retrouve <projet>/<conversation>, même si l'un des deux a changé de nom, et le range au bon endroit."""
+    cible = base / voulu
+    if cible.exists() or not base.is_dir():
+        return cible
+    for ancien in base.glob("*/*"):
+        if ancien.is_dir() and ancien.name.endswith(f"({court(ident)})"):
+            try:
+                cible.parent.mkdir(exist_ok=True)
+                ancien.rename(cible)
+            except OSError:
+                return ancien  # un fichier est ouvert : on garde l'ancien emplacement
+            try:
+                ancien.parent.rmdir()  # n'efface que si le dossier du projet est vide
+            except OSError:
+                pass
+            break
+    return cible
+
+
+class Documents:
+    LIGNES_MAX, CARS_MAX = 40, 4000
+
+    def __init__(self, archive, dossier):
+        self.archive, self.dossier = archive, dossier
+        self.faits, self.verrou = {}, threading.RLock()
+
+    def ecrire(self, conv):
+        with self.verrou:
+            dossier = dossier_existant(self.dossier, conv["id"], conv["dossier"])
+            if self.faits.get(conv["id"]) == conv["rev_totale"] and dossier.is_dir():
+                return dossier
+            with closing(self.archive.ouvrir()) as c:
+                noms = {conv["id"]: "conversation.md"}
+                for n, s in enumerate(conv["sous"], 1):
+                    noms[s["id"]] = f"sous-agents/S{n} {nom_fichier(s['titre'], 50)} ({court(s['id'])}).md"
+                infos, fils, mesures, bruts, lignes = [conv] + conv["sous"], {}, {}, {}, []
+                for n, info in enumerate(infos):
+                    fils[info["id"]] = deroule(c, info["id"], bruts)
+                    mesures[info["id"]] = mesurer(c, info)
+                    for k, e in enumerate(fils[info["id"]], 1):
+                        e["ref"] = f"{'S%d' % n if n else 'P'}-{k:03d}"
+                    un = lambda genre: [d for _, d in entites(c, genre, info["id"])]
+                    lignes += journal.actions(f"S{n}" if n else "P", fils[info["id"]], bruts,
+                                              {r["id"]: d for r, d in entites(c, "recu", info["id"])},
+                                              un("appel"), un("tour"), un("tour_agent"))
+                self._journal(conv, infos, lignes, dossier)
+                ecrire_si_change(dossier / "A-LIRE-EN-PREMIER.md", bilan(conv, fils, noms, mesures))
+                for info in infos:
+                    ecrire_si_change(dossier / noms[info["id"]],
+                                     self._document(info, conv, fils[info["id"]], noms, dossier))
+                brut = []
+                for i in noms:
+                    for r in c.execute("select genre, id, supprime, json from entites where fil=? order by rev", (i,)):
+                        brut.append(json.dumps({"genre": r["genre"], "id": r["id"], "retire": bool(r["supprime"]),
+                                                "donnees": json.loads(r["json"])}, ensure_ascii=False))
+                ecrire_si_change(dossier / "donnees-brutes.jsonl", "\n".join(brut) + "\n")
+                self._copier_annexes(c, noms, dossier)
+            gardes = {(dossier / n).name for n in noms.values()}
+            for f in (dossier / "sous-agents").glob("*.md"):  # sous-agent renommé
+                if f.name not in gardes:
+                    f.unlink(missing_ok=True)
+            self.faits[conv["id"]] = conv["rev_totale"]
+            return dossier
+
+    def _journal(self, conv, infos, lignes, dossier):
+        for a in lignes:
+            texte = a.pop("resume", None) if a["action"] == "compactage" else None
+            if texte:
+                f = f"sorties/resume-{a['repere']}-{heure(a['quand'], '%H%M%S')}.md"
+                ecrire_si_change(dossier / f, texte)
+                a.update(resume_fichier=f, resume_caracteres=len(texte))
+        chats = {f"S{n}" if n else "P": f"{x['titre']} ({x['modele']})" for n, x in enumerate(infos)}
+        md, brut = journal.rediger(conv["titre"], chats, lignes)
+        ecrire_si_change(dossier / "journal.md", md)
+        ecrire_si_change(dossier / "journal.jsonl", brut)
+
+    def _document(self, info, conv, elements, noms, dossier):
+        principal = info is conv
+        remonte = "" if principal else "../"
+        l = [f"# {info['titre']}", ""]
+        if principal:
+            l += ["Déroulé complet du fil principal. Le bilan chiffré est dans `A-LIRE-EN-PREMIER.md`.", ""]
+        else:
+            l += [f"Déroulé complet d'un sous-agent de « {conv['titre']} » (`../conversation.md`).", ""]
+        l += [f"Agent : {info['modele']}", ""]
+        jour = None
+        for e in elements:
+            j = heure(e["quand"], "%d/%m/%Y")
+            if j != jour and e["quand"]:
+                l += [f"## {j}", ""]
+                jour = j
+            etat = {"running": "en cours", "cancelled": "annulé", "interrupted": "interrompu"}.get(e["statut"])
+            details = [heure(e["quand"]), e["genre"], duree(e["duree"]) if (e.get("duree") or 0) >= 1 else None,
+                       "ÉCHEC" if e.get("echec") else etat, "retiré de T3" if e["retire"] else None]
+            titre = "" if e["genre"] == "reflexion" else " · " + " ".join(e["titre"].split())
+            l += [f"### [{e['ref']}] " + " · ".join(x for x in details if x) + titre, ""]
+            if e["texte"]:
+                texte = e["texte"]
+                if e["genre"] in ("utilisateur", "agent", "plan"):  # ses titres ne doivent pas se mêler aux nôtres
+                    texte = "\n".join("> " + x for x in texte.strip().split("\n"))
+                l += [texte.strip(), ""]
+            for n, (nom, contenu) in enumerate(e["sections"]):
+                if nom in ("Consigne", "Résultat") and e["lien"] in noms:
+                    extrait = contenu
+                else:
+                    extrait = "\n".join(contenu.split("\n")[:self.LIGNES_MAX])[:self.CARS_MAX]
+                barriere = "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", extrait)), default=0))
+                l += [f"{nom} :", barriere, extrait, barriere, ""]
+                if len(extrait) < len(contenu):
+                    f = f"sorties/{hashlib.sha1(e['id'].encode()).hexdigest()[:10]}-{n}.txt"
+                    ecrire_si_change(dossier / f, contenu)
+                    l += [f"(coupé ici, {nombre(len(contenu))} caractères en tout : `{remonte}{f}`)", ""]
+            if e["lien"] in noms:
+                l += [f"Déroulé du sous-agent : `{remonte}{noms[e['lien']]}`", ""]
+        return "\n".join(l)
+
+    def _copier_annexes(self, c, noms, dossier):
+        """Pièces jointes et sorties complètes que l'agent a rangées dans des fichiers temporaires."""
+        joints = T3 / "attachments"
+        for fil in noms:
+            for _, d in entites(c, "element", fil):
+                sources = []
+                if d.get("savedOutputPath"):
+                    sources.append((Path(d["savedOutputPath"]), "sorties"))
+                for a in d.get("attachments") or []:
+                    if isinstance(a, dict) and re.fullmatch(r"[\w.-]+", str(a.get("id") or "")) and joints.is_dir():
+                        sources += [(p, "pieces-jointes") for p in joints.glob(f"{a['id']}*") if p.is_file()]
+                for src, sous in sources:
+                    cible = dossier / sous / src.name
+                    try:
+                        if not cible.exists() and src.stat().st_size < 100_000_000:
+                            cible.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(src, cible)
+                    except OSError as e:
+                        log.info("annexe indisponible %s : %s", src, e)
+
+
+# ---------------------------------------------------------------------- envoi
+
+def copier_dossier(source, cible):
+    """Copie ce qui a changé. N'efface jamais rien à l'arrivée."""
+    copies = 0
+    for f in source.rglob("*"):
+        if not f.is_file() or f.suffix == ".tmp":
+            continue
+        dest, info = cible / f.relative_to(source), f.stat()
+        try:
+            d = dest.stat()
+            if d.st_size == info.st_size and abs(d.st_mtime - info.st_mtime) < 3:
+                continue
+        except OSError:
+            pass
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp")
+        shutil.copyfile(f, tmp)
+        os.replace(tmp, dest)
+        os.utime(dest, (info.st_atime, info.st_mtime))
+        copies += 1
+    return copies
+
+
+def creneau(instant, heure):
+    """Dernier passage de l'heure d'envoi automatique, aujourd'hui ou hier."""
+    c = instant.replace(hour=heure, minute=0, second=0, microsecond=0)
+    return (c if c <= instant else c - timedelta(days=1)).isoformat()
+
+
+class Application:
+    def __init__(self, opts):
+        self.archive = Archive(Path(opts.donnees) / "donnees")
+        choisie = self.lire("destination")  # choisie dans l'appli ; "" = plus d'envoi
+        self._viser(opts.destination if choisie is None else choisie)
+        self.choix = threading.Lock()
+        self.capture = Capture(self.archive, Path(opts.source), getattr(opts, "sessions", None) or journal.SESSIONS)
+        self.documents = Documents(self.archive, Path(opts.donnees) / "conversations")
+        self.envoi = {"en_cours": False, "message": "", "ok": None, "fait": 0, "total": 0}
+        self.verrou_envoi = threading.Lock()
+        self.arret = threading.Event()
+        self.rendus = {}
+        self.redemarrage, self.lancement = False, maintenant()
+        self.heure_envoi, self.prochain_controle = getattr(opts, "heure_envoi", 3), 0
+        self.maj = maj.MisesAJour(ICI, os.environ.get("T3SAVER_VERSION") or VERSION, self.lire, self.noter, self.redemarrer)
+
+    def lire(self, cle):
+        with closing(self.archive.ouvrir()) as c:
+            return lire_meta(c, cle)
+
+    def noter(self, cle, valeur):
+        with closing(self.archive.ouvrir()) as c, c:
+            ecrire_meta(c, cle, valeur)
+
+    def _viser(self, chemin):
+        self.destination = Path(chemin) if chemin else None
+        self.nas = bool(chemin) and horloge.est_reseau(str(chemin))
+
+    def changer_destination(self, chemin):
+        """Nouveau dossier d'envoi, ou None pour ne garder les conversations que sur ce PC."""
+        if chemin:
+            chemin = Path(chemin)
+            if chemin.name.lower() != TITRE.lower():
+                chemin /= TITRE  # jamais en vrac au milieu d'autres fichiers
+            if chemin.resolve().is_relative_to(self.documents.dossier.resolve()):
+                self.envoi.update(ok=False, message="Choisis un autre dossier : celui-ci contient déjà les originaux")
+                return
+        with closing(self.archive.ouvrir()) as c, c:
+            ecrire_meta(c, "destination", str(chemin or ""))
+            c.execute("delete from meta where cle like 'envoi:%'")
+            ecrire_meta(c, "nuit", creneau(datetime.now(), self.heure_envoi))
+        self._viser(chemin)
+        self.envoi.update(ok=None, message="")
+
+    def choisir_destination(self):
+        if self.choix.acquire(blocking=False):  # une seule fenêtre de choix à la fois
+            try:
+                chemin = horloge.choisir_dossier(TITRE, "Où envoyer une copie des conversations ?")
+                if chemin:
+                    self.changer_destination(chemin)
+            except OSError as e:
+                log.exception("choix du dossier")
+                self.envoi.update(ok=False, message=f"Impossible d'ouvrir le choix du dossier ({e})")
+            finally:
+                self.choix.release()
+
+    def redemarrer(self):
+        self.redemarrage = True
+        self.arret.set()
+
+    def envoi_de_nuit(self):
+        """Chaque nuit, envoie ce qui a changé. Un passage manqué (PC éteint ou en veille) est rattrapé."""
+        if not self.destination or time.monotonic() < self.prochain_controle:
+            return
+        self.prochain_controle = time.monotonic() + 30
+        attendu, fait = creneau(datetime.now(), self.heure_envoi), self.lire("nuit")
+        if fait is None:  # tout premier lancement : on commence à la prochaine nuit
+            self.noter("nuit", attendu)
+        elif fait < attendu and self.envoyer(nuit=attendu):
+            self.prochain_controle = time.monotonic() + 900  # si le dossier ne répond pas, on réessaie
+
+    def conversations(self):
+        with closing(self.archive.ouvrir()) as c:
+            return conversations(c)
+
+    def ecrire_documents(self):
+        """Réécrit un dossier dès que l'agent a fini, sinon toutes les 10 minutes. L'archive, elle, suit en direct,
+        et un envoi ou « Ouvrir le dossier » met toujours les documents à jour avant."""
+        for conv in self.conversations():
+            rev, quand = self.rendus.get(conv["id"], (None, -math.inf))
+            actif = conv["actif"] or any(x["actif"] for x in conv["sous"])
+            if rev != conv["rev_totale"] and time.monotonic() - quand > (600 if actif else 60):
+                self.documents.ecrire(conv)
+                self.rendus[conv["id"]] = conv["rev_totale"], time.monotonic()
+
+    def boucle(self):
+        prochain = 0
+        while not self.arret.is_set():
+            try:
+                self.capture.passer()
+                if time.monotonic() > prochain:
+                    prochain = time.monotonic() + 15
+                    self.ecrire_documents()
+                self.envoi_de_nuit()
+            except Exception as e:  # la capture doit survivre à tout
+                self.capture.erreur = f"{type(e).__name__} : {e}"
+                log.exception("passe de capture échouée")
+            self.arret.wait(1.5)
+
+    def envoyer(self, ident=None, nuit=None):
+        if not self.destination or not self.verrou_envoi.acquire(blocking=False):
+            return False
+        self.envoi = {"en_cours": True, "message": "Préparation…", "ok": None, "fait": 0, "total": 0}
+        threading.Thread(target=self._envoyer, args=(ident, nuit), daemon=True).start()
+        return True
+
+    def _envoyer(self, ident, nuit=None):
+        try:
+            destination = self.destination
+            if not destination.is_dir():
+                if not destination.parent.is_dir():
+                    raise OSError(f"Dossier d'envoi injoignable : {destination.parent} ne répond pas")
+                destination.mkdir()
+            try:
+                self.capture_a_jour()
+            except Exception:
+                log.exception("capture avant envoi")
+            convs = [x for x in self.conversations() if ident in (None, x["id"])
+                     and not (nuit and x["envoi"] and x["envoi"]["a_jour"])]
+            self.envoi["total"] = len(convs)
+            fichiers, echecs = 0, []
+            for conv in convs:
+                self.envoi["message"] = conv["titre"]
+                try:
+                    source = self.documents.ecrire(conv)
+                    fichiers += copier_dossier(source, dossier_existant(destination, conv["id"], conv["dossier"]))
+                    with closing(self.archive.ouvrir()) as c, c:
+                        ecrire_meta(c, "envoi:" + conv["id"], {"date": maintenant(), "rev": conv["rev_totale"]})
+                except OSError as e:
+                    log.exception("envoi de %s", conv["titre"])
+                    echecs.append(f"{conv['titre']} ({e.strerror or e})")
+                self.envoi["fait"] += 1
+            if echecs:
+                self.envoi.update(ok=False, message="Échec pour : " + ", ".join(echecs))
+            else:
+                n = len(convs)
+                if nuit:
+                    self.noter("nuit", nuit)
+                self.envoi.update(ok=True, message="Rien de nouveau à envoyer" if not n else f"{n} conversation{'s envoyées' if n > 1 else ' envoyée'}, "
+                                                   f"{fichiers} fichier{'s' * (fichiers > 1)} mis à jour")
+        except Exception as e:
+            log.exception("envoi")
+            self.envoi.update(ok=False, message=str(e))
+            if nuit:
+                self.envoi["message"] += ". Nouvel essai dans 15 minutes"
+        finally:
+            self.envoi["en_cours"] = False
+            self.verrou_envoi.release()
+
+    def une_seule_fois(self, cle):
+        """Vrai la première fois, puis toujours faux, même après un redémarrage."""
+        with closing(self.archive.ouvrir()) as c, c:
+            if lire_meta(c, cle):
+                return False
+            ecrire_meta(c, cle, True)
+            return True
+
+    def capture_a_jour(self):
+        """Attend que la boucle ait lu les derniers messages avant de copier."""
+        self.capture.presse = True
+        repere = self.capture.derniere
+        for _ in range(50):
+            if self.capture.derniere != repere or self.capture.erreur:
+                return
+            time.sleep(0.1)
+
+
+# ------------------------------------------------------------------ interface
+
+APERCU = 5000
+
+
+def requetes(app, port):
+    hotes = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Requete(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def repondre(self, corps, type_="application/json; charset=utf-8", code=200):
+            if not isinstance(corps, bytes):
+                corps = json.dumps(corps, ensure_ascii=False).encode("utf-8", "replace")
+            self.send_response(code)
+            self.send_header("Content-Type", type_)
+            self.send_header("Content-Length", str(len(corps)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(corps)
+
+        def refuse(self):
+            # Un site web ouvert dans le navigateur ne doit pas pouvoir lire les conversations.
+            if self.headers.get("Host") not in hotes:
+                self.repondre({"erreur": "refusé"}, code=403)
+                return True
+            return False
+
+        def do_GET(self):
+            if self.refuse():
+                return
+            url = urllib.parse.urlsplit(self.path)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            try:
+                if url.path == "/":
+                    # Edge garde l'icône d'une adresse en mémoire : une nouvelle image a donc une nouvelle adresse.
+                    v = hashlib.sha1((ICI / "icone.png").read_bytes()).hexdigest()[:8].encode()
+                    page = (ICI / "interface.html").read_bytes().replace(b"/icone.png", b"/icone.png?v=" + v)
+                    return self.repondre(page, "text/html; charset=utf-8")
+                if url.path == "/icone.png":
+                    return self.repondre((ICI / "icone.png").read_bytes(), "image/png")
+                if url.path == "/inter.woff2":
+                    return self.repondre((ICI / "inter.woff2").read_bytes(), "font/woff2")
+                if url.path == "/api/etat":
+                    return self.repondre({
+                        "app": MARQUE, "lancement": app.lancement, "version": app.maj.version, "maj": app.maj.info, "maj_message": app.maj.message,
+                        "heure_envoi": app.heure_envoi, "erreur": app.capture.erreur, "derniere": app.capture.derniere,
+                        "destination": str(app.destination or ""), "nas": app.nas, "racine": str(ICI), "envoi": app.envoi, "conversations": app.conversations()})
+                if url.path == "/api/fil":
+                    return self.repondre(self.fil(q["id"], int(q.get("depuis", 0))))
+                if url.path == "/api/element":
+                    with closing(app.archive.ouvrir()) as c:
+                        for e in deroule(c, q["fil"]):
+                            if e["id"] == q["id"]:
+                                return self.repondre(e)
+            except (KeyError, ValueError):
+                return self.repondre({"erreur": "demande invalide"}, code=400)
+            except Exception as e:
+                log.exception("requête %s", url.path)
+                return self.repondre({"erreur": str(e)}, code=500)
+            self.repondre({"erreur": "introuvable"}, code=404)
+
+        def fil(self, ident, depuis):
+            with closing(app.archive.ouvrir()) as c:
+                if depuis and (c.execute("select max(rev) from entites where fil=?", (ident,)).fetchone()[0] or 0) <= depuis:
+                    return {"ordre": [], "elements": [], "jetons": jetons(c, ident), "rev": depuis}
+                tous = deroule(c, ident)
+                nouveaux = [e for e in tous if e["rev"] > depuis]
+                for e in nouveaux:
+                    e["sections"] = [[n, t[:APERCU], len(t)] for n, t in e["sections"]]
+                return {"ordre": [e["id"] for e in tous], "elements": nouveaux, "jetons": jetons(c, ident),
+                        "rev": max([depuis] + [r[0] for r in c.execute("select max(rev) from entites where fil=?", (ident,)) if r[0]])}
+
+        def do_POST(self):
+            if self.refuse():
+                return
+            try:
+                taille = min(int(self.headers.get("Content-Length") or 0), 100_000)
+                corps = json.loads(self.rfile.read(taille) or b"{}")
+            except ValueError:
+                return self.repondre({"erreur": "demande invalide"}, code=400)
+            if self.headers.get("X-T3-Saver") != "1":  # bloque les formulaires d'autres sites
+                return self.repondre({"erreur": "refusé"}, code=403)
+            if self.path == "/api/envoyer":
+                return self.repondre({"lance": app.envoyer(corps.get("id"))})
+            if self.path == "/api/maj":
+                action = {"installer": app.maj.installer, "ignorer": app.maj.ignorer,
+                          "verifier": lambda: app.maj.verifier(manuel=True)}.get(corps.get("action"))
+                if action:
+                    threading.Thread(target=action, daemon=True).start()
+                    return self.repondre({"ok": True})
+            if self.path == "/api/destination" and corps.get("action") in ("choisir", "retirer"):
+                action = app.choisir_destination if corps["action"] == "choisir" else lambda: app.changer_destination(None)
+                threading.Thread(target=action, daemon=True).start()
+                return self.repondre({"ok": True})
+            if self.path == "/api/ouvrir":
+                for conv in app.conversations():
+                    if conv["id"] == corps.get("id"):
+                        os.startfile(app.documents.ecrire(conv))
+                        return self.repondre({"ok": True})
+            if self.path == "/api/quitter":
+                self.repondre({"ok": True})
+                app.arret.set()
+                return
+            self.repondre({"erreur": "introuvable"}, code=404)
+
+    return Requete
+
+
+def deja_lance(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/etat", timeout=5) as r:
+            return json.load(r).get("app") == MARQUE
+    except (OSError, ValueError):
+        return False
+
+
+def ouvrir_fenetre(port, premiere=False):
+    if horloge.montrer(TITRE):
+        return
+    url = f"http://127.0.0.1:{port}/"
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        edge = Path(base or "") / "Microsoft/Edge/Application/msedge.exe"
+        if base and edge.exists():
+            subprocess.Popen([str(edge), f"--app={url}"] + ["--window-size=1320,900"] * premiere)
+            return
+    webbrowser.open(url)
+
+
+def creer_icone(app, port):
+    def envoyer():
+        if not app.destination:
+            icone.bulle("Choisis d'abord un dossier d'envoi dans l'appli.")
+        elif app.envoyer():
+            while app.envoi["en_cours"]:
+                time.sleep(0.3)
+            icone.bulle(app.envoi["message"])
+
+    def reduite():
+        if app.une_seule_fois("bulle_reduction"):
+            icone.bulle("Je continue la capture ici. Clique sur l'icône pour me rouvrir.")
+
+    def etat():
+        return "capture en panne" if app.capture.erreur else "capture en cours"
+
+    icone = horloge.Icone(TITRE, ICI / "icone.ico", [
+        ("Ouvrir", lambda: ouvrir_fenetre(port)),
+        ("Tout envoyer", envoyer),
+        ("Arrêter la capture", app.arret.set)], etat, reduite)
+    return icone
+
+
+def main():
+    config = {"destination": None, "donnees": str(ICI), "port": 47831, "heure_envoi": 3}
+    try:
+        config.update(json.loads((ICI / "config.json").read_text("utf-8-sig")))
+    except FileNotFoundError:
+        pass
+    p = argparse.ArgumentParser(description="Capture les conversations de T3 Code")
+    p.add_argument("--source", default=str(T3 / "statev2.sqlite"))
+    p.add_argument("--donnees", default=config["donnees"])
+    p.add_argument("--destination", default=config["destination"])
+    p.add_argument("--port", type=int, default=config["port"])
+    p.add_argument("--heure-envoi", type=int, default=config["heure_envoi"])
+    p.add_argument("--apres", type=int, help="attend la fin de ce processus (redémarrage après une mise à jour)")
+    p.add_argument("--reduite", action="store_true", help="démarre près de l'horloge sans ouvrir la fenêtre")
+    p.add_argument("--sans-fenetre", action="store_true", help="ni fenêtre ni icône")
+    p.add_argument("--une-fois", action="store_true", help="capture, écrit les documents et s'arrête")
+    opts = p.parse_args()
+
+    journal = Path(opts.donnees) / "donnees"
+    journal.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(filename=journal / "journal.log", level=logging.WARNING, encoding="utf-8",
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+    if opts.apres:
+        horloge.attendre_processus(opts.apres)
+    if deja_lance(opts.port):
+        if not (opts.sans_fenetre or opts.une_fois or opts.reduite):
+            ouvrir_fenetre(opts.port)
+        elif sys.stdout:
+            print("T3 Chat Saver tourne déjà.")
+        return
+    app = Application(opts)
+    if opts.une_fois:
+        app.capture.passer()
+        if app.capture.erreur:
+            sys.exit(app.capture.erreur)
+        for conv in app.conversations():
+            print(app.documents.ecrire(conv))
+        return
+    # Sous Windows, SO_REUSEADDR laisserait deux instances partager le port.
+    ThreadingHTTPServer.allow_reuse_address = False
+    serveur = ThreadingHTTPServer(("127.0.0.1", opts.port), requetes(app, opts.port))
+    serveur.daemon_threads = True
+    threading.Thread(target=serveur.serve_forever, daemon=True).start()
+    capture = threading.Thread(target=app.boucle)
+    capture.start()
+    icone = None
+    if not opts.sans_fenetre:
+        icone = creer_icone(app, opts.port)
+        icone.start()
+        if opts.apres:  # la fenêtre restée ouverte se recharge toute seule
+            icone.prete.wait(5)
+            icone.bulle(f"Mise à jour installée : version {VERSION}")
+        elif not opts.reduite:
+            ouvrir_fenetre(opts.port, premiere=app.une_seule_fois("fenetre_ouverte"))
+    threading.Thread(target=app.maj.surveiller, args=(app.arret, icone.bulle if icone else log.info), daemon=True).start()
+    app.arret.wait()
+    if icone:
+        icone.arreter()
+    capture.join()
+    with app.verrou_envoi:  # laisse finir un envoi en cours
+        pass
+    serveur.shutdown()
+    serveur.server_close()
+    if app.redemarrage:
+        env = {k: v for k, v in os.environ.items() if k != "T3SAVER_VERSION"}
+        arguments = [a for i, a in enumerate(sys.argv[1:]) if a != "--apres" and sys.argv[i] != "--apres"]
+        subprocess.Popen([sys.executable, str(ICI / "t3save.py"), *arguments, "--apres", str(os.getpid())], cwd=ICI, env=env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        log.exception("arrêt inattendu")
+        raise
