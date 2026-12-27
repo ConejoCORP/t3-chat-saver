@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.4.0"  # modifié par release.py
+VERSION = "1.4.1"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -99,11 +99,12 @@ class Archive:
             c.execute("""create table if not exists entites(
                 genre text, id text, fil text, rev integer, supprime integer default 0,
                 json text, maj text, primary key(genre, id))""")
-            c.execute("create index if not exists i_fil on entites(fil, genre, rev)")
+            c.execute("create index if not exists i_suivi on entites(fil, genre, rev, maj)")  # la liste se lit sans ouvrir les contenus
+            c.execute("drop index if exists i_fil")
             c.execute("create table if not exists meta(cle text primary key, valeur text)")
 
-    def ouvrir(self):
-        c = sqlite3.connect(self.chemin, timeout=30)
+    def ouvrir(self, partagee=False):
+        c = sqlite3.connect(self.chemin, timeout=120, check_same_thread=not partagee)
         c.row_factory = sqlite3.Row
         return c
 
@@ -231,9 +232,12 @@ class Capture:
         self.presse = True
 
     def importer(self, copie, avance):
-        """Range dans l'archive la copie faite sur un autre ordi (transfert.py). Relancer ne crée pas de doublon."""
+        """Range dans l'archive la copie faite sur un autre ordi (transfert.py). Relancer ne crée pas de doublon.
+        Un côté coupé n'est pas importé."""
         pc = json.loads((copie / "pc.json").read_text("utf-8"))["pc"]
-        if (copie / "t3.sqlite").exists():
+        with closing(self.archive.ouvrir()) as c:
+            actifs = {k for k in COTES if cote_actif(c, k)}
+        if "t3" in actifs and (copie / "t3.sqlite").exists():
             avance("Import des conversations T3")
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:  # lire une base à travers le réseau serait très lent
                 base = shutil.copyfile(copie / "t3.sqlite", Path(t) / "t3.sqlite")
@@ -241,17 +245,29 @@ class Capture:
                     fin = s.execute("select max(sequence) from orchestration_events").fetchone()[0] or 0
                     self._recopier(s, c, 0, fin, pc)
             if (copie / "attachments").is_dir():
-                shutil.copytree(copie / "attachments", self.archive.chemin.parent / "attachments", dirs_exist_ok=True)
-            sessions = journal.Sessions(copie / "projects")
-            with closing(self.archive.ouvrir()) as c, c:
-                self._ecouter(c, sessions)
+                joints = self.archive.chemin.parent / "attachments"
+                joints.mkdir(exist_ok=True)
+                deja = {f.name for f in joints.iterdir()}
+                for f in (copie / "attachments").iterdir():
+                    if f.is_file() and f.name not in deja:
+                        shutil.copyfile(f, joints / f.name)
+            sessions, total = journal.Sessions(copie / "projects"), 0
+            while True:  # par petits lots, pour ne pas bloquer l'archive pendant toute la lecture
+                with closing(self.archive.ouvrir()) as c, c:
+                    self._ecouter(c, sessions)
+                total = max(total, len(sessions.reste))
+                if not sessions.reste:
+                    break
+                avance(f"Lecture des mesures : {100 * (total - len(sessions.reste)) // total} %")
+        if "claude" not in actifs:
+            return
         fiches = json.loads((copie / "fiches.json").read_text("utf-8")) if (copie / "fiches.json").exists() else []
         lecteur = claude.Desktop(copie / "projects", self.desktop.images, fiches, pc)
         while True:
             self._claude(True, lecteur)
             avance(f"Import des sessions Claude : {sum(not e.get('ignore', True) for e in lecteur.etats.values())}")
             if not lecteur.reste:
-                return pc
+                return
 
     def occupe(self, cote):
         return self.presse or (self.complet if cote == "t3" else self.desktop.reste)
@@ -279,8 +295,9 @@ class Capture:
         connus = {r["id"] for r, d in entites(c, "fil") if not d.get("logiciel")}
         if connus and not pc and not lire_meta(c, "imports:t3"):  # archive d'avant la 1.2 : sa date de création dit ce qui la précède
             creation = datetime.fromtimestamp(self.archive.chemin.stat().st_ctime, timezone.utc).isoformat(timespec="milliseconds")
+            marques = {r["fil"] for r, _ in entites(c, "import")}
             for r, d in entites(c, "fil"):
-                if (d.get("createdAt") or "") < creation:
+                if r["id"] not in marques and (d.get("createdAt") or "") < creation:
                     self._poser(c, "import", "import:" + r["id"], r["id"], {"quand": creation.replace("+00:00", "Z")})
         if not pc:
             ecrire_meta(c, "imports:t3", True)
@@ -342,7 +359,7 @@ class Capture:
         self.rev, avant = lire_meta(c, "rev", 0), lire_meta(c, "rev", 0)
         touches = (copie or self.sessions).passer(
             lambda genre: [d for _, d in entites(c, genre)], lambda cle: lire_meta(c, cle),
-            lambda cle, v: ecrire_meta(c, cle, v), lambda *a: self._poser(c, *a), self.presse or bool(copie))
+            lambda cle, v: ecrire_meta(c, cle, v), lambda *a: self._poser(c, *a), self.presse or bool(copie), 3 if copie else math.inf)
         if self.rev != avant:
             ecrire_meta(c, "rev", self.rev)
         return touches
@@ -738,37 +755,49 @@ def ecrire_si_change(chemin, contenu):
     os.replace(tmp, chemin)
 
 
-def dossier_existant(base, conv):
+def inventaire(base):
+    """Dossiers de conversation déjà présents, par identifiant court. Une seule lecture, car un NAS répond lentement."""
+    return {d.name[-10:]: d for motif in ("*/*", "*/*/*") for d in base.glob(motif) if re.search(r"\([0-9a-f]{8}\)$", d.name) and d.is_dir()}
+
+
+def dossier_existant(base, conv, connus=None):
     """Retrouve <logiciel>/<projet>/<conversation>, même si un nom a changé, et le range au bon endroit.
     Avant la 1.4, les conversations T3 étaient directement dans <projet>/<conversation>."""
-    ident, cible = conv["id"], base / conv["base"] / conv["dossier"]
+    cible, cle = base / conv["base"] / conv["dossier"], f"({court(conv['id'])})"
     if cible.exists() or not base.is_dir():
         return cible
-    for ancien in [*(base / conv["base"]).glob("*/*"), *base.glob("*/*")]:
-        if ancien.is_dir() and ancien.name.endswith(f"({court(ident)})"):
-            try:
-                cible.parent.mkdir(parents=True, exist_ok=True)
-                ancien.rename(cible)
-            except OSError:
-                return ancien  # un fichier est ouvert : on garde l'ancien emplacement
-            try:
-                ancien.parent.rmdir()  # n'efface que si le dossier du projet est vide
-            except OSError:
-                pass
-            break
+    connus = inventaire(base) if connus is None else connus
+    ancien = connus.get(cle)
+    if ancien and ancien.is_dir():
+        try:
+            cible.parent.mkdir(parents=True, exist_ok=True)
+            ancien.rename(cible)
+        except OSError:
+            return ancien  # un fichier est ouvert : on garde l'ancien emplacement
+        try:
+            ancien.parent.rmdir()  # n'efface que si le dossier du projet est vide
+        except OSError:
+            pass
+    connus[cle] = cible
     return cible
 
 
 class Documents:
     LIGNES_MAX, CARS_MAX = 40, 4000
+    FORMAT = 1  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
 
     def __init__(self, archive, dossier):
         self.archive, self.dossier = archive, dossier
-        self.faits, self.verrou = {}, threading.RLock()
+        self.verrou, self.connus = threading.RLock(), None
+        with closing(archive.ouvrir()) as c:
+            faits = {r["cle"][6:]: json.loads(r["valeur"]) for r in c.execute("select cle, valeur from meta where cle like 'rendu:%'")}
+        self.faits = {i: rev for i, (forme, rev) in faits.items() if forme == self.FORMAT}
 
     def ecrire(self, conv):
         with self.verrou:
-            dossier = dossier_existant(self.dossier, conv)
+            if self.connus is None:
+                self.connus = inventaire(self.dossier)
+            dossier = dossier_existant(self.dossier, conv, self.connus)
             if self.faits.get(conv["id"]) == conv["rev_totale"] and dossier.is_dir():
                 return dossier
             with closing(self.archive.ouvrir()) as c:
@@ -802,6 +831,8 @@ class Documents:
                 if f.name not in gardes:
                     f.unlink(missing_ok=True)
             self.faits[conv["id"]] = conv["rev_totale"]
+            with closing(self.archive.ouvrir()) as c, c:
+                ecrire_meta(c, "rendu:" + conv["id"], [self.FORMAT, conv["rev_totale"]])
             return dossier
 
     def _journal(self, conv, infos, lignes, dossier):
@@ -924,7 +955,8 @@ class Application:
         self.verrou_envoi = threading.Lock()
         self.arret = threading.Event()
         self.rendus, self.imports = {}, {}
-        self.a_importer, self.transfert = None, {"en_cours": False, "ok": None, "message": ""}
+        self.guet, self.verrou_liste = self.archive.ouvrir(partagee=True), threading.Lock()
+        self.liste, self.vue_liste, self.numero_liste = None, None, int(time.time() * 1000)
         self.redemarrage, self.lancement = False, maintenant()
         self.heure_envoi, self.prochain_controle = self.lire("heure_envoi") or f"{getattr(opts, 'heure_envoi', 3):02d}:00", 0
         self.envoi_actif = self.lire("envoi_actif") is not False
@@ -1018,44 +1050,6 @@ class Application:
         self.imports[cote] = {"en_cours": True, "avant": sum(x["cote"] == cote for x in self.conversations())}
         self.capture.reimporter(cote)
 
-    def transferer(self, action):
-        """Prépare une copie pour un autre ordi, ou importe celle d'un autre. Le dossier est choisi par l'utilisateur."""
-        if self.transfert["en_cours"] or not self.choix.acquire(blocking=False):
-            return
-        try:
-            chemin = horloge.choisir_dossier(TITRE, "Où mettre la copie ?" if action == "exporter" else "Où est la copie de l'autre ordi ?")
-            if not chemin:
-                return
-            self.transfert = {"en_cours": True, "ok": None, "message": "Recherche…"}
-            if action == "exporter":
-                racine, b = transfert.exporter(chemin, avance=lambda x: self.transfert.update(message=x))
-                self.transfert.update(en_cours=False, ok=True, message=f"Copie prête : {racine} ({nombre(b['octets'] // 1_000_000)} Mo). "
-                                                                      "Sur l'autre ordi, choisis « Importer une copie ».")
-                return
-            copies = transfert.trouver(chemin)
-            if not copies:
-                raise OSError("aucune copie dans ce dossier. Sur l'autre ordi, commence par « Préparer une copie ».")
-            self.a_importer = copies  # la boucle de capture s'en charge : une seule écriture à la fois
-        except Exception as e:
-            log.exception("transfert")
-            self.transfert = {"en_cours": False, "ok": False, "message": f"Échec : {e}"}
-        finally:
-            self.choix.release()
-
-    def importer_copies(self):
-        copies, self.a_importer = self.a_importer, None
-        if not copies:
-            return
-        avant = len(self.conversations())
-        try:
-            for copie in copies:
-                self.capture.importer(copie, lambda x: self.transfert.update(message=x))
-            n = len(self.conversations()) - avant
-            self.transfert = {"en_cours": False, "ok": True, "message": f"{n} conversation{'s' * (n > 1)} ajoutée{'s' * (n > 1)}" if n else "Rien de nouveau dans cette copie"}
-        except Exception as e:
-            log.exception("import")
-            self.transfert = {"en_cours": False, "ok": False, "message": f"Échec : {e}"}
-
     def suivre_imports(self):
         for cote, x in self.imports.items():
             if x["en_cours"] and not self.capture.occupe(cote):
@@ -1063,18 +1057,33 @@ class Application:
                 x.update(en_cours=False, nouvelles=nouvelles)
 
     def conversations(self):
-        with closing(self.archive.ouvrir()) as c:
-            return conversations(c)
+        """Recalculée seulement si l'archive a changé. `numero_liste` change avec son contenu."""
+        with self.verrou_liste:
+            vue = self.guet.execute("pragma data_version").fetchone()[0]
+            if vue != self.vue_liste:
+                with closing(self.archive.ouvrir()) as c:
+                    liste = conversations(c)
+                if liste != self.liste:
+                    self.liste, self.numero_liste = liste, self.numero_liste + 1
+                self.vue_liste = vue
+            return self.liste
 
     def ecrire_documents(self):
         """Réécrit un dossier dès que l'agent a fini, sinon toutes les 10 minutes. L'archive, elle, suit en direct,
         et un envoi ou « Ouvrir le dossier » met toujours les documents à jour avant."""
+        debut = time.monotonic()
         for conv in self.conversations():
+            if time.monotonic() - debut > 2:  # beaucoup à écrire d'un coup : la capture passe entre deux
+                return False
             rev, quand = self.rendus.get(conv["id"], (None, -math.inf))
             actif = conv["actif"] or any(x["actif"] for x in conv["sous"])
             if rev != conv["rev_totale"] and time.monotonic() - quand > (600 if actif else 60):
-                self.documents.ecrire(conv)
+                try:
+                    self.documents.ecrire(conv)
+                except OSError:  # un dossier impossible à écrire ne bloque pas les autres
+                    log.exception("documents de %s", conv["titre"])
                 self.rendus[conv["id"]] = conv["rev_totale"], time.monotonic()
+        return True
 
     def boucle(self):
         prochain = 0
@@ -1082,10 +1091,8 @@ class Application:
             try:
                 self.capture.passer()
                 self.suivre_imports()
-                self.importer_copies()
                 if time.monotonic() > prochain:
-                    prochain = time.monotonic() + 15
-                    self.ecrire_documents()
+                    prochain = time.monotonic() + (15 if self.ecrire_documents() else 0)
                 self.envoi_de_nuit()
             except Exception:  # disque plein, dossier fermé… : on réessaie à la passe suivante
                 log.exception("boucle")
@@ -1109,10 +1116,10 @@ class Application:
                 self.capture_a_jour()
             except Exception:
                 log.exception("capture avant envoi")
-            toutes = self.conversations()
+            toutes, connus = self.conversations(), inventaire(destination)
             for x in toutes:
                 if x["envoi"]:  # range aussi celles qui n'ont rien de nouveau à envoyer
-                    dossier_existant(destination, x)
+                    dossier_existant(destination, x, connus)
             convs = [x for x in toutes if ident in (None, x["id"])
                      and not (nuit and x["envoi"] and x["envoi"]["a_jour"])]
             self.envoi["total"] = len(convs)
@@ -1121,7 +1128,7 @@ class Application:
                 self.envoi["message"] = conv["titre"]
                 try:
                     source = self.documents.ecrire(conv)
-                    fichiers += copier_dossier(source, dossier_existant(destination, conv))
+                    fichiers += copier_dossier(source, dossier_existant(destination, conv, connus))
                     with closing(self.archive.ouvrir()) as c, c:
                         ecrire_meta(c, "envoi:" + conv["id"], {"date": maintenant(), "rev": conv["rev_totale"]})
                 except OSError as e:
@@ -1213,10 +1220,12 @@ def requetes(app, port):
                 if url.path == "/inter.woff2":
                     return self.repondre((ICI / "inter.woff2").read_bytes(), "font/woff2")
                 if url.path == "/api/etat":
+                    liste, numero = app.conversations(), str(app.numero_liste)
                     return self.repondre({
                         "app": MARQUE, "lancement": app.lancement, "version": app.maj.version, "maj": app.maj.info, "maj_message": app.maj.message,
-                        "heure_envoi": app.heure_envoi, "envoi_actif": app.envoi_actif, "erreur": app.capture.erreur, "cotes": app.cotes(), "transfert": app.transfert, "derniere": app.capture.derniere,
-                        "destination": str(app.destination or ""), "nas": app.nas, "racine": str(ICI), "envoi": app.envoi, "conversations": app.conversations()})
+                        "heure_envoi": app.heure_envoi, "envoi_actif": app.envoi_actif, "erreur": app.capture.erreur, "cotes": app.cotes(), "derniere": app.capture.derniere,
+                        "destination": str(app.destination or ""), "nas": app.nas, "racine": str(ICI), "envoi": app.envoi,
+                        "liste": numero, "conversations": None if q.get("liste") == numero else liste})
                 if url.path == "/api/fil":
                     return self.repondre(self.fil(q["id"], int(q.get("depuis", 0))))
                 if url.path == "/api/element":
@@ -1262,9 +1271,6 @@ def requetes(app, port):
                     return self.repondre({"ok": True})
             if self.path == "/api/cote" and corps.get("cote") in COTES:
                 app.activer(corps["cote"], bool(corps.get("actif")))
-                return self.repondre({"ok": True})
-            if self.path == "/api/transfert" and corps.get("action") in ("exporter", "importer"):
-                threading.Thread(target=app.transferer, args=(corps["action"],), daemon=True).start()
                 return self.repondre({"ok": True})
             if self.path == "/api/reimporter" and corps.get("cote") in COTES:
                 app.reimporter(corps["cote"])
@@ -1353,6 +1359,7 @@ def main():
     p.add_argument("--reduite", action="store_true", help="démarre près de l'horloge sans ouvrir la fenêtre")
     p.add_argument("--sans-fenetre", action="store_true", help="ni fenêtre ni icône")
     p.add_argument("--une-fois", action="store_true", help="capture, écrit les documents et s'arrête")
+    p.add_argument("--importer", help=argparse.SUPPRESS)  # copie faite sur un autre ordi par transfert.py
     opts = p.parse_args()
 
     journal = Path(opts.donnees) / "donnees"
@@ -1363,12 +1370,17 @@ def main():
     if opts.apres:
         horloge.attendre_processus(opts.apres)
     if deja_lance(opts.port):
-        if not (opts.sans_fenetre or opts.une_fois or opts.reduite):
+        if not (opts.sans_fenetre or opts.une_fois or opts.reduite or opts.importer):
             ouvrir_fenetre(opts.port)
         elif sys.stdout:
             print("T3 Chat Saver tourne déjà.")
         return
     app = Application(opts)
+    if opts.importer:
+        for copie in transfert.trouver(opts.importer):
+            app.capture.importer(copie, lambda x: print(x, flush=True))
+        print(f"{len(app.conversations())} conversations dans l'archive")
+        return
     if opts.une_fois:
         app.capture.passer()
         if app.capture.erreur:

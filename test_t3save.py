@@ -206,7 +206,9 @@ class Cas(Base):
                              "type": "queued_command", "prompt": "et vite", "source_uuid": "q1", "timestamp": t(9), "origin": {"kind": "human"}}},
                          {"type": "system", "subtype": "compact_boundary", "timestamp": t(10), "compactMetadata": {"preTokens": 900, "postTokens": 90}},
                          {"type": "user", "timestamp": t(1), "isCompactSummary": True, "message": {"role": "user", "content": "le résumé"}})
-        self.session("zz", {"type": "user", "timestamp": t(8), "isSidechain": True, "message": {"role": "user", "content": "va"}},
+        self.session("zz", {"type": "attachment", "timestamp": t(1), "isSidechain": True, "attachment": {"type": "queued_command", "prompt": "RAPPEL DU FIL",
+                                "source_uuid": "q0", "isMeta": True, "forwardedIntent": {"source": "typed"}}},
+                     {"type": "user", "timestamp": t(8), "isSidechain": True, "message": {"role": "user", "content": "va"}},
                      ia(t(9), {"type": "text", "text": "voilà"}, fin="end_turn", isSidechain=True), sous="aaaaaaaa-1")
         f.with_suffix("").joinpath("subagents", "agent-zz.meta.json").write_text('{"description": "Aide", "toolUseId": "o3"}', "utf-8")
         self.session("bbbbbbbb-2", {"type": "user", "timestamp": t(0), "message": {"role": "user", "content": "de T3"}}, origine="t3-code")
@@ -273,14 +275,19 @@ class Cas(Base):
         self.assertEqual((bilan["t3"], bilan["sessions"], bilan["ignorees"]), (1, 1, {"cli": 1}))
         self.assertFalse([f for f in racine.rglob("*") if f.is_file() and b"CODE-SECRET" in f.read_bytes()])
 
-        ici = t3save.Application(Namespace(source=self.d / "rien.sqlite", donnees=self.d / "ici", destination=self.d / "nas2", sessions=self.d / "vide"))
+        local = FausseBase(self.d / "local.sqlite")
+        self.addCleanup(local.c.close)
+        local.c.commit()
+        ici = t3save.Application(Namespace(source=self.d / "local.sqlite", donnees=self.d / "ici", destination=self.d / "nas2", sessions=self.d / "vide"))
+        copie, = transfert.trouver(self.d / "cle")
+        ici.capture.importer(copie, lambda x: None)
+        self.assertEqual([c["titre"] for c in ici.conversations()], ["Projet: test?"])  # le côté Claude est coupé
+        ici.activer("claude", True)
         for _ in range(2):  # la seconde fois ne change rien
-            ici.a_importer = transfert.trouver(self.d / "cle")
-            ici.importer_copies()
-            self.assertTrue(ici.transfert["ok"], ici.transfert)
+            ici.capture.importer(copie, lambda x: None)
+            ici.capture.passer()  # la capture normale ne change pas la provenance
             convs = {c["titre"]: c for c in ici.conversations()}
             self.assertEqual(sorted(convs), ["Projet: test?", "Titre"])
-        self.assertIn("Rien de nouveau", ici.transfert["message"])
         for c in convs.values():
             self.assertEqual((c["pc"], c["actif"]), (bilan["pc"], False))
             self.assertIn("autre ordi", t3save.avertir(c))

@@ -111,7 +111,8 @@ class Lecteur:
             self.utilisateur(d, quand)
         elif d["type"] == "attachment":
             a = d["attachment"]
-            if a.get("type") == "queued_command":
+            # Claude rappelle aussi à ses sous-agents les messages du fil principal : ils n'ont pas été écrits pour eux.
+            if a.get("type") == "queued_command" and not (self.agent and (a.get("forwardedIntent") or a.get("isMeta"))):
                 self.demande(a.get("source_uuid") or d["uuid"], a.get("timestamp") or quand, a.get("prompt"), a.get("origin"), True)
         elif d.get("subtype") == "compact_boundary":
             m = d.get("compactMetadata") or {}

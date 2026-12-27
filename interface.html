@@ -193,7 +193,7 @@ pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-w
 #bas { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); border: 0; border-radius: 99px; background: #f1f3f7; color: #0d0e10; padding: 7px 16px; font-size: 13px; font-weight: 580; box-shadow: 0 4px 18px #0009; }
 dialog { background: var(--carte); color: var(--encre); border: 1px solid #ffffff24; border-radius: 14px; padding: 22px 24px; width: min(560px, 92vw); }
 dialog::backdrop { background: #000a; }
-dialog p.ko { color: var(--alerte); } dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { color: var(--doux); margin: 0 0 14px; font-size: 13.5px; }
+dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { color: var(--doux); margin: 0 0 14px; font-size: 13.5px; }
 #notes { max-height: 46vh; overflow-y: auto; border-block: 1px solid var(--trait); padding: 14px 0; }
 #majerreur { color: var(--alerte); margin: 12px 0 0; }
 .boutons { display: flex; gap: 8px; margin-top: 16px; } .boutons button { border: 1px solid var(--trait); background: none; border-radius: 8px; padding: 7px 13px; font-size: 13.5px; }
@@ -217,8 +217,7 @@ dialog p.ko { color: var(--alerte); } dialog h2 { font-size: 17px; font-weight: 
     <div><b>T3 Chat Saver</b><div class="capture"><i class="point" id="voyant"></i><span id="capture">Connexion…</span></div></div>
   </div>
   <div id="cotes" role="group" aria-label="Logiciels archivés"></div>
-  <div id="cotenote"><button class="lien" id="reimporter" title="Va chercher aussi les conversations d'avant"></button>
-    <button class="lien" id="autre" title="Récupérer les conversations d'un autre ordi">Autre ordi</button></div>
+  <div id="cotenote"><button class="lien" id="reimporter" title="Va chercher aussi les conversations d'avant"></button></div>
   <nav id="liste" aria-label="Conversations"></nav>
   <div class="pied">
     <button id="maj" hidden><b></b><span></span></button>
@@ -255,13 +254,6 @@ dialog p.ko { color: var(--alerte); } dialog h2 { font-size: 17px; font-weight: 
   <button id="bas" hidden></button>
   <div id="bulle" hidden></div>
 </main>
-<dialog id="fenautre">
-  <h2>Conversations d'un autre ordi</h2>
-  <p>Les conversations restent sur l'ordi où elles ont eu lieu. Pour les réunir, fais-en une copie là-bas, dans un dossier que les deux voient (NAS, cloud, clé USB), puis importe-la ici.</p>
-  <p>La copie contient tes conversations en clair : efface-la une fois importée.</p>
-  <p id="etatautre" role="status"></p>
-  <div class="boutons"><button id="fermerautre">Fermer</button><button id="exporter">Préparer une copie de cet ordi</button><button class="nas" id="importer">Importer une copie</button></div>
-</dialog>
 <dialog id="fenmaj">
   <h2></h2><p></p><div id="notes"></div><p id="majerreur" role="alert" hidden></p>
   <div class="boutons"><button id="ignorer">Ignorer cette version</button><button id="tard">Plus tard</button><button class="nas" id="installer">Mettre à jour</button></div>
@@ -570,7 +562,10 @@ function dessinerFrise() {
   g.globalAlpha = 1;
   // Un compactage efface le détail du contexte : un trait violet coupe toute la frise à cet endroit.
   g.fillStyle = couleur("--compactage");
-  for (const c of clips) if (c.e.genre === "compactage") g.fillRect(c.x, HAUT - 3, 2, haut - HAUT + 3);
+  const coupes = clips.filter(c => c.e.genre === "compactage"), serre = coupes.length * 14 > large;  // très nombreux : plus fins, pour voir les pistes
+  g.globalAlpha = serre ? .55 : 1;
+  for (const c of coupes) g.fillRect(c.x, HAUT - 3, serre ? 1 : 2, haut - HAUT + 3);
+  g.globalAlpha = 1;
   const vu = visible(); $("haut").hidden = !vu; // la tête de lecture : ce qu'on est en train de lire dessous
   if (vu) { const x = temps.vers(Date.parse(vu.quand)); g.fillStyle = "#fff"; g.fillRect(x - .75, 16, 1.5, haut - 16); g.beginPath(); g.moveTo(x - 4.5, 13); g.lineTo(x + 4.5, 13); g.lineTo(x, 19); g.fill(); }
 }
@@ -722,21 +717,19 @@ function voirMaj(e) {
   $("installer").textContent = enMaj ? "Installation…" : "Mettre à jour";
   $("majerreur").hidden = !e.maj.erreur; $("majerreur").textContent = e.maj.erreur;
 }
+let numeroListe = "";
 async function tour() {
   try {
-    const e = await api("/api/etat");
+    const e = await api("/api/etat?liste=" + numeroListe);
     voirMaj(e);
-    const t = e.transfert;
-    $("etatautre").textContent = t.message; $("etatautre").className = t.ok === false ? "ko" : ""; $("etatautre").hidden = !t.message;
-    $("exporter").disabled = $("importer").disabled = t.en_cours;
-    $("autre").textContent = t.en_cours ? "Copie en cours…" : "Autre ordi";
     vers = e.destination;
     const coupe = vers.lastIndexOf("\\", vers.lastIndexOf("\\") - 1);  // les deux derniers dossiers restent lisibles
     $("ou").title = vers; $("ou").firstChild.textContent = coupe > 2 ? vers.slice(0, coupe) : ""; $("ou").lastChild.textContent = coupe > 2 ? vers.slice(coupe) : vers;
     $("ou").firstChild.hidden = coupe <= 2;
     $("quotidien").setAttribute("aria-checked", e.envoi_actif); $("heure").disabled = !e.envoi_actif;
     if (document.activeElement !== $("heure") && !heureEnvoi) $("heure").value = e.heure_envoi;
-    convs = e.conversations; cotes = e.cotes;
+    if (e.conversations) { convs = e.conversations; numeroListe = e.liste; }  // absente si rien n'a changé
+    cotes = e.cotes;
     const suivis = Object.values(cotes).filter(c => c.actif && c.present);
     $("voyant").className = "point " + (e.erreur ? "ko" : !suivis.length ? "off" : convs.some(c => c.actif || c.sous.some(s => s.actif)) ? "vit" : "");
     $("capture").textContent = e.erreur ? "Capture en panne" : suivis.length ? "Capture en cours" : "Capture coupée";
@@ -789,9 +782,6 @@ $("version").onclick = () => { $("version").textContent = "Recherche…"; api("/
 $("chercher").oninput = filtrer;
 $("bas").onclick = () => { $("fil").scrollTop = $("fil").scrollHeight; };
 $("reimporter").onclick = reimporter;
-$("autre").onclick = () => $("fenautre").showModal();
-$("fermerautre").onclick = () => $("fenautre").close();
-for (const action of ["exporter", "importer"]) $(action).onclick = () => api("/api/transfert", { action }).catch(panne);
 $("haut").onclick = () => { $("fil").scrollTop = 0; };
 let trame = 0;
 $("fil").onscroll = () => { cancelAnimationFrame(trame); trame = requestAnimationFrame(dessinerFrise); const z = $("fil"); if (z.scrollHeight - z.scrollTop - z.clientHeight < 90) $("bas").hidden = true; };

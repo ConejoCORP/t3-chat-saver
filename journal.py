@@ -7,6 +7,7 @@ jetons de chaque appel, et ce que l'IA a vraiment reçu quand une sortie trop lo
 """
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -36,7 +37,7 @@ class Sessions:
     PAUSE = 10
 
     def __init__(self, dossier=SESSIONS):
-        self.dossier, self.chemins, self.prochaine = Path(dossier), {}, 0
+        self.dossier, self.chemins, self.prochaine, self.reste = Path(dossier), {}, 0, []
 
     def fichiers(self, elements):
         """(fichier, fil T3) des sessions rattachées à T3. `elements(genre)` lit l'archive."""
@@ -51,11 +52,14 @@ class Sessions:
             if d.get("driver") == "claudeAgent" and fil and f"agent-{ident}" in agents:
                 yield agents[f"agent-{ident}"], fil
 
-    def passer(self, elements, lire, ecrire, poser, force=False):
+    def passer(self, elements, lire, ecrire, poser, force=False, budget=math.inf):
+        """Au-delà de `budget` secondes, s'arrête entre deux fichiers : l'appel suivant reprend à `reste`."""
         if not force and time.monotonic() < self.prochaine:
             return set()
         self.prochaine, touches = time.monotonic() + self.PAUSE, set()
-        for chemin, fil in list(self.fichiers(elements)):
+        self.reste, limite = self.reste or list(self.fichiers(elements)), time.monotonic() + budget
+        while self.reste and time.monotonic() < limite:
+            chemin, fil = self.reste.pop(0)
             cle = f"session:{chemin.name}"
             try:
                 taille, debut = chemin.stat().st_size, lire(cle) or 0

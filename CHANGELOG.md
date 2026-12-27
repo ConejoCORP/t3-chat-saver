@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.4.1
+
+- Le déroulé d'un sous-agent Claude ne reprend plus les messages de la conversation principale.
+- L'appli reste légère même avec des centaines de conversations : la liste n'est relue que si elle change, et les dossiers déjà écrits ne sont pas refaits à chaque démarrage.
+- Le bouton « Autre ordi » est retiré, pour garder l'appli simple.
+
 ## 1.4.0
 
 - **Deux dossiers séparés** à l'arrivée : « T3 Code » et « Claude Desktop ». Les conversations T3 déjà envoyées y sont déplacées au prochain envoi.
