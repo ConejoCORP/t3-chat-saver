@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.7.0
+
+- **Contexte max de chaque agent** : taille maximale, seuil de compactage automatique quand T3 le note, et contexte le plus plein atteint. C'est dans l'export pour chaque fil et chaque tour, et en haut de la conversation dans l'appli.
+- **Entrées de T3** : si tu en as plusieurs pour un même agent, l'export donne leur nom et leur limite de contexte.
+- Une mise à jour n'attend plus la fin d'un long envoi : il s'interrompt et reprend au suivant.
+
 ## 1.6.0
 
 - **Effort réel de chaque agent** : l'appli relève dans les journaux de Claude, Codex et Antigravity l'effort vraiment utilisé à chaque réponse. Il s'affiche en haut de la conversation et, dans l'export, pour chaque fil et sous-agent, à côté de l'effort demandé.

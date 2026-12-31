@@ -481,7 +481,8 @@ function voirResume() {
     chiffre(nb(es.length), pl(es.length, "étape")), echecs.length ? chiffre(nb(echecs.length), pl(echecs.length, "échec"), true) : null,
     compactes.length ? chiffre(nb(compactes.length), pl(compactes.length, "compactage")) : null,
     mesures.jetons.entree ? chiffre(court(mesures.jetons.entree), "jetons lus") : null, mesures.jetons.sortie ? chiffre(court(mesures.jetons.sortie), "écrits") : null,
-    mesures.effort ? chiffre(mesures.effort, "d'effort réel") : null);
+    mesures.effort ? chiffre(mesures.effort, "d'effort réel") : null,
+    mesures.contexte.max.length ? chiffre(mesures.contexte.max.map(court).join(" puis "), "de contexte max" + (mesures.contexte.seuils.length ? `, compacté à ${mesures.contexte.seuils.map(court).join(" puis ")}` : "")) : null);
   const gauche = el("div"), droite = el("div");
   const MAX = 6, voir = demandesOuvertes ? demandes : demandes.slice(-MAX);
   gauche.append(el("h2", { textContent: demandes.length > 1 ? "Ce qui a été demandé" : "La demande" }));

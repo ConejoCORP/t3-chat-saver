@@ -505,6 +505,20 @@ def efforts(appels):
     return next(iter(vus)) if len(vus) == 1 else ", ".join(f"{e} ({nombre(n)} réponse{'s' * (n > 1)})" for e, n in vus.items())
 
 
+def contexte(tours_agent, fils_agent=()):
+    """Contexte d'un fil d'après T3 : tailles maximales, seuils de compactage automatique, et le plus grand contexte en fin de tour."""
+    us = [d["tokenUsage"] for d in sorted(tours_agent, key=lambda d: d.get("startedAt") or "") if d.get("tokenUsage")]
+    us += [d["contextUsage"] for d in fils_agent if d.get("contextUsage")]  # Antigravity ne le donne que là
+    suite = lambda cle: list(dict.fromkeys(u[cle] for u in us if u.get(cle)))
+    return {"max": suite("maxTokens"), "seuils": suite("autoCompactThreshold"), "plein": max((u.get("usedTokens") or 0 for u in us), default=0)}
+
+
+def limites(contexte):
+    """« 1 000 000, compacté à 217 000 ». Vide si T3 ne donne rien."""
+    ou = lambda l: " puis ".join(map(nombre, l))
+    return ", ".join([ou(contexte["max"])] * bool(contexte["max"]) + [f"compacté à {ou(contexte['seuils'])}"] * bool(contexte["seuils"]))
+
+
 def usage_appels(appels, debut=None, fin=None):
     dedans = [a for a in appels if (not debut or a["quand"] >= debut) and (not fin or a["quand"] <= fin)]
     return tuple(sum(a[k] for a in dedans) for k in ("lus", "relus", "ecrits")) if dedans else None
@@ -546,11 +560,14 @@ def actions(chat, elements, bruts, appels, tours, tours_agent):
         if not fin:
             continue
         jetons = next((usage_tour(x) for x in tours_agent if usage_tour(x) and debut <= (x.get("startedAt") or "") <= fin), None)
+        place = next((x["tokenUsage"] for x in tours_agent if x.get("tokenUsage") and debut <= (x.get("startedAt") or "") <= fin), {})
         source = "T3" if jetons else "journal de l'agent"
         jetons = jetons or usage_appels(appels, debut, fin)
         lignes.append({"quand": fin, "chat": chat, "action": "fin du tour", "tour": d.get("ordinal"),
                        "statut": {"completed": "terminé", "interrupted": "interrompu", "failed": "planté"}.get(d.get("status"), d.get("status")),
                        "duree_s": secondes(debut, fin), "effort": efforts([a for a in appels if debut <= a["quand"] <= fin]) or None,
+                       **{nom: place[k] for nom, k in (("contexte", "usedTokens"), ("contexte_max", "maxTokens"),
+                                                       ("seuil_compactage", "autoCompactThreshold")) if place.get(k)},
                        **(dict(zip(("jetons_lus", "jetons_relus_du_cache", "jetons_ecrits"), jetons), source_jetons=source) if jetons else {})})
     return lignes
 
@@ -613,7 +630,10 @@ def _ligne(a):
     elif t == "début du tour":
         tete = f"DÉBUT DU TOUR {a['tour']}" + (f" : {resume(a['demande'], 200)}" if a.get("demande") else "")
     elif t == "fin du tour":
-        tete, details = f"FIN DU TOUR {a['tour']}", [a["statut"], temps, a.get("effort") and f"effort {a['effort']}", _jetons(a)]
+        tete, details = f"FIN DU TOUR {a['tour']}", [a["statut"], temps, a.get("effort") and f"effort {a['effort']}", _jetons(a),
+                                                               a.get("contexte") and a.get("contexte_max") and
+                                                               f"contexte : {nombre(a['contexte'])} sur {nombre(a['contexte_max'])}"
+                                                               + (f", compacté à {nombre(a['seuil_compactage'])}" if a.get("seuil_compactage") else "")]
     elif t == "modification":
         tete, details = f"Modification : {a['fichier']}", [statut]
     elif t == "sous-agent":

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -536,6 +537,42 @@ class Journal(Base):
                 c.execute("update entites set json=? where genre='appel' and id=?", (json.dumps(d), r["id"]))
             t3save.ecrire_meta(c, "session:sess-1.jsonl", t3save.lire_meta(c, "session:sess-1.jsonl")[:2])
         self.assertEqual([x["effort"] for x in self.lignes()[1] if x["action"] == "jetons"], ["high", "high", "medium"])
+
+    def test_contexte_max_et_entrees(self):
+        (self.d / "settings.json").write_text(json.dumps({"providerInstances": {"claudeAgent": {
+            "driver": "claudeAgent", "displayName": "M2", "jeton": "CODE-SECRET", "environment": [
+                {"name": "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "value": "200000"}, {"name": "ANTHROPIC_API_KEY", "value": "CODE-SECRET"},
+                {"name": "CONTEXT_KEY", "value": "CODE-SECRET"}]}}}), "utf-8")
+        for n, seuil in ((1, None), (2, 167000)):
+            debut, fin = f"2026-01-01T10:0{n}:00.000Z", f"2026-01-01T10:0{n}:30.000Z"
+            self.t3.mettre("tour", "run.updated", id=f"r{n}", threadId="fil-a", ordinal=n, status="completed", modelSelection=OPUS,
+                           startedAt=debut, completedAt=fin)
+            self.t3.mettre("tour_agent", "provider-turn.updated", id=f"t{n}", threadId="fil-a", startedAt=debut, completedAt=fin,
+                           tokenUsage={"maxTokens": 1000000, "usedTokens": 50000 * n, **({"autoCompactThreshold": seuil} if seuil else {})})
+        self.t3.element("c", 3, type="compaction", beforeTokenCount=166500, afterTokenCount=9000)
+        self.assertEqual(journal.contexte([], [{"contextUsage": {"maxTokens": 1048576, "usedTokens": 5}}, {}]),
+                         {"max": [1048576], "seuils": [], "plein": 5})
+        dossier, l = self.lignes()
+        fins = [x for x in l if x["action"] == "fin du tour"]
+        self.assertEqual([(x["contexte"], x["contexte_max"], x.get("seuil_compactage")) for x in fins], [(50000, 1000000, None), (100000, 1000000, 167000)])
+        bilan = (dossier / "A-LIRE-EN-PREMIER.md").read_text("utf-8")
+        plat = re.sub(r"\s", " ", bilan)
+        self.assertIn("| 166 500 | 1 000 000, compacté à 167 000 |", plat)
+        self.assertIn("« M2 », CLAUDE_CODE_AUTO_COMPACT_WINDOW réglé à 200 000", plat)
+        with closing(self.app.archive.ouvrir()) as c:
+            self.assertNotIn("SECRET", "".join(r[0] for r in c.execute("select json from entites")))
+
+    def test_arret_pendant_un_envoi(self):
+        self.t3.element("x", 1, type="assistant_message", text="a")
+        self.elements()
+        (self.d / "nas").mkdir()
+        self.app.capture_a_jour = lambda: None
+        self.app.arret.set()
+        self.app.verrou_envoi.acquire()
+        self.app._envoyer(None)
+        self.assertIn("interrompu", self.app.envoi["message"])
+        self.assertFalse(self.app.verrou_envoi.locked())  # la mise à jour n'attend pas la fin de l'envoi
+        self.assertIsNone(self.app.conversations()[0]["envoi"])
 
     def test_effort_antigravity(self):
         self.assertEqual(journal.efforts([{"quand": "", "modele": "gemini-4-low"}]), "low")

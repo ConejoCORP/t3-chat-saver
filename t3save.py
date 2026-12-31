@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.6.0"  # modifié par release.py
+VERSION = "1.7.0"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -142,6 +142,19 @@ def cote_actif(c, cote):
 
 # -------------------------------------------------------------------- capture
 
+def limites_reglees(reglage, nom=""):
+    """Dans les réglages d'une entrée, seulement les nombres dont le nom parle de contexte ou de compactage."""
+    if isinstance(reglage, dict):
+        if isinstance(reglage.get("name"), str) and "value" in reglage:  # variable d'environnement
+            return limites_reglees(reglage["value"], reglage["name"])
+        return {k: v for cle, x in reglage.items() for k, v in limites_reglees(x, cle).items()}
+    if isinstance(reglage, list):
+        return {k: v for x in reglage for k, v in limites_reglees(x, nom).items()}
+    if re.search(r"context|compact", nom, re.I) and not isinstance(reglage, bool) and re.fullmatch(r"\d{1,9}", str(reglage)):
+        return {nom: int(reglage)}
+    return {}
+
+
 class Capture:
     """Recopie T3 et Claude dans l'archive, par petits incréments."""
 
@@ -152,7 +165,7 @@ class Capture:
         self.archive, self.source = archive, source
         self.sessions, self.presse = journal.Sessions(sessions, codex, source.parent), False
         self.desktop = claude.Desktop(sessions, archive.chemin.parent / "images", fiches)
-        self.complet = True
+        self.complet, self.date_reglages = True, None
         self.erreurs = {}
         self.derniere = None
 
@@ -174,6 +187,20 @@ class Capture:
         c.execute("insert or replace into entites values(?,?,?,?,?,?,?)",
                   (genre, ident, fil, self.rev, supprime, texte, donnees.get("updatedAt")))
         return True
+
+    def _entrees(self, c):
+        """Nom et limites de contexte des entrées de T3 (« Claude 2 »…). Rien d'autre n'est lu : ces réglages peuvent contenir des clés."""
+        try:
+            chemin = self.source.parent / "settings.json"
+            date = chemin.stat().st_mtime
+            if date == self.date_reglages:
+                return
+            reglages = json.loads(chemin.read_text("utf-8-sig")).get("providerInstances") or {}
+            for ident, d in reglages.items():
+                self._poser(c, "entree", ident, "", {"nom": d.get("displayName"), "limites": limites_reglees(d)})
+            self.date_reglages = date
+        except (OSError, ValueError, AttributeError) as e:
+            log.info("réglages de T3 illisibles : %r", e)
 
     def _fil(self, c, donnees, quand, seq):
         """Note les changements de titre, de mode, etc. avant de mettre le fil à jour."""
@@ -300,6 +327,7 @@ class Capture:
                 if r["id"] not in marques and (d.get("createdAt") or "") < creation:
                     self._poser(c, "import", "import:" + r["id"], r["id"], {"quand": creation.replace("+00:00", "Z")})
         if not pc:
+            self._entrees(c)
             ecrire_meta(c, "imports:t3", True)
         requete = """select sequence, aggregate_kind, stream_id, event_type, occurred_at, payload_json
                      from orchestration_events where sequence>? and sequence<=? order by sequence"""
@@ -508,7 +536,7 @@ def normaliser(d):
         section("Consigne", d.get("prompt"))
         section("Résultat", d.get("result"))
     elif t == "compaction":
-        e.update(genre="compactage", titre="Contexte compacté")
+        e.update(genre="compactage", titre="Contexte compacté", contexte=d.get("beforeTokenCount") or 0)
         if d.get("beforeTokenCount") or d.get("afterTokenCount"):
             e["titre"] += f" : {nombre(d.get('beforeTokenCount'))} → {nombre(d.get('afterTokenCount'))} jetons"
         e["texte"] = d.get("summary") or ""
@@ -682,7 +710,9 @@ def mesurer(c, fil):
         lus = [o["value"] for d in tours for o in d["modelSelection"]["options"]] if tours and all(
             (d.get("modelSelection") or {}).get("instanceId") == "Claude" for d in tours) else []
         effort = ", ".join(dict.fromkeys(lus))
-    return {"tours": len(tours), "actif": actif, "en_cours_depuis": en_cours, "jetons": jetons(c, fil), "effort": effort}
+    return {"tours": len(tours), "actif": actif, "en_cours_depuis": en_cours, "jetons": jetons(c, fil), "effort": effort,
+            "contexte": journal.contexte([d for _, d in entites(c, "tour_agent", fil)], [d for _, d in entites(c, "fil_agent", fil)]), "entrees": sorted({
+                (d.get("modelSelection") or {}).get("instanceId") or "" for d in tours} - {""})}
 
 
 IMPORTEE = "**Conversation importée depuis un autre ordi ("  # relu à l'arrivée par `tenue_ailleurs` : ne pas changer
@@ -702,7 +732,7 @@ def avertir(conv):
             f"des changements de réglages ou des mesures. {suite}")
 
 
-def bilan(conv, fils, noms, mesures):
+def bilan(conv, fils, noms, mesures, entrees):
     """Page d'entrée de l'export, pensée pour une IA chargée d'optimiser la façon de travailler."""
     tous = [e for i in noms for e in fils[i]]
     infos = [conv] + conv["sous"]
@@ -727,16 +757,28 @@ def bilan(conv, fils, noms, mesures):
     l += ["## Vue d'ensemble", "", f"- Projet : {conv['projet']}",
           f"- Du {heure(conv['cree'], '%d/%m/%Y %H:%M')} au {heure(conv['derniere'], '%d/%m/%Y %H:%M')}", "",
           "| Fil | Fichier | Agent et effort demandés | Effort réel | Tours | Temps actif (tours finis) | Étapes | Échecs | Compactages "
-          "| Jetons lus | dont cache | Jetons écrits |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "| Contexte le plus plein | Contexte max | Jetons lus | dont cache | Jetons écrits |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, x in enumerate(infos):
         m, es, j = mesures[x["id"]], fils[x["id"]], mesures[x["id"]]["jetons"]
-        chiffres = [nombre(j[k]) if j["entree"] or j["sortie"] else "non fourni" for k in ("entree", "cache", "sortie")]
+        plein = max([m["contexte"]["plein"]] + [e.get("contexte") or 0 for e in es])
+        chiffres = [nombre(plein) if plein else "non fourni", journal.limites(m["contexte"]) or "non fourni"]
+        chiffres += [nombre(j[k]) if j["entree"] or j["sortie"] else "non fourni" for k in ("entree", "cache", "sortie")]
         l.append(f"| {'S%d' % n if n else 'P'} {resume(x['titre'], 70)} | `{noms[x['id']]}` | {x['modele']} | {m['effort'] or 'non mesuré'} | {m['tours']} | {duree(m['actif'])} "
                  f"| {len(es)} | {sum(bool(e.get('echec')) for e in es)} | {sum(e['genre'] == 'compactage' for e in es)} "
                  f"| {' | '.join(chiffres)} |")
     l += ["", "« Effort réel » : l'effort que l'agent a noté lui-même à chaque réponse, dans son propre journal (détail dans `journal.md`). "
-          "C'est lui qui fait foi. « Non mesuré » : ce journal n'a pas pu être lu, on ne connaît que l'effort demandé, noté à côté du modèle.", ""]
+          "C'est lui qui fait foi. « Non mesuré » : ce journal n'a pas pu être lu, on ne connaît que l'effort demandé, noté à côté du modèle.", "",
+          "« Contexte max » : la taille maximale du contexte selon T3, en jetons, et le seuil où il est compacté tout seul quand T3 le note. "
+          "« Contexte le plus plein » : le plus grand contexte mesuré à la fin d'un tour ou juste avant un compactage. "
+          "Des compactages répétés vers la même taille montrent la vraie limite, même si le maximum annoncé est plus haut.", ""]
+    for ident in sorted({i for m in mesures.values() for i in m["entrees"]} & set(entrees)):
+        d = entrees[ident]
+        if d.get("nom") or d.get("limites"):
+            l.append(f"- Entrée `{ident}` de T3" + (f" : « {d['nom']} »" if d.get("nom") else "")
+                     + "".join(f", {k} réglé à {nombre(v)}" for k, v in (d.get("limites") or {}).items()))
+    if l[-1]:
+        l.append("")
 
     def liste(titre, note, lignes, vide):
         l.extend([f"## {titre}", ""] + ([note, ""] if note and lignes else []) + (lignes or [vide]) + [""])
@@ -838,7 +880,7 @@ def dossier_existant(base, conv, connus=None):
 
 class Documents:
     LIGNES_MAX, CARS_MAX = 40, 4000
-    FORMAT = 3  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
+    FORMAT = 5  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
 
     def __init__(self, archive, dossier):
         self.archive, self.dossier = archive, dossier
@@ -867,8 +909,9 @@ class Documents:
                     un = lambda genre: [d for _, d in entites(c, genre, info["id"])]
                     lignes += journal.actions(f"S{n}" if n else "P", fils[info["id"]], bruts,
                                               un("appel"), un("tour"), un("tour_agent"))
+                entrees = {} if conv["pc"] else {r["id"]: d for r, d in entites(c, "entree")}
                 self._journal(conv, infos, lignes, dossier)
-                ecrire_si_change(dossier / "A-LIRE-EN-PREMIER.md", bilan(conv, fils, noms, mesures))
+                ecrire_si_change(dossier / "A-LIRE-EN-PREMIER.md", bilan(conv, fils, noms, mesures, entrees))
                 for info in infos:
                     ecrire_si_change(dossier / noms[info["id"]],
                                      self._document(info, conv, fils[info["id"]], noms, dossier, mesures[info["id"]]["effort"]))
@@ -981,7 +1024,11 @@ def lister(dossier, prefixe=""):
     return trouves
 
 
-def copier_dossier(source, cible, envoyes=None):
+class Arret(Exception):
+    """L'appli se ferme ou se met à jour : l'envoi s'arrête là et reprendra au suivant."""
+
+
+def copier_dossier(source, cible, envoyes=None, arret=None):
     """Copie ce qui a changé depuis le dernier envoi (`envoyes`), ou, sans historique, ce qui diffère à l'arrivée.
     N'efface jamais rien à l'arrivée. Rend le nombre de copies et le nouvel historique."""
     ici, copies = lister(source), 0
@@ -990,6 +1037,8 @@ def copier_dossier(source, cible, envoyes=None):
         deja = la_bas.get(nom)
         if deja and deja[0] == taille and abs(deja[1] - date) <= marge:
             continue
+        if arret and arret.is_set():
+            raise Arret
         dest = cible / nom
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".tmp")
@@ -1205,6 +1254,8 @@ class Application:
             self.envoi["total"] = len(convs)
             fichiers, laissees, echecs = 0, 0, []
             for conv in convs:
+                if self.arret.is_set():
+                    raise Arret
                 if self.destination != destination:
                     raise OSError("Le dossier d'envoi a changé pendant l'envoi : relance-le")
                 self.envoi["message"] = conv["titre"]
@@ -1214,7 +1265,7 @@ class Application:
                         laissees += 1
                     else:
                         source = self.documents.ecrire(conv)
-                        copies, envoyes = copier_dossier(source, dossier_existant(destination, conv, connus), envoyes)
+                        copies, envoyes = copier_dossier(source, dossier_existant(destination, conv, connus), envoyes, self.arret)
                         fichiers += copies
                     with closing(self.archive.ouvrir()) as c, c:
                         if self.destination == destination:
@@ -1233,6 +1284,8 @@ class Application:
                 message = (f"{n} conversation{'s envoyées' if n > 1 else ' envoyée'}, {fichiers} fichier{'s' * (fichiers > 1)} mis à jour" if n else
                            "Copie laissée telle quelle : l'autre ordi envoie lui-même cette conversation" if ident and laissees else "Rien de nouveau à envoyer")
                 self.envoi.update(ok=True, message=message)
+        except Arret:
+            self.envoi.update(ok=None, message="Envoi interrompu : il reprendra au prochain")
         except Exception as e:
             log.exception("envoi")
             self.envoi.update(ok=False, message=str(e))
