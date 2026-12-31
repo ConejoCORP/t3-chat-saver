@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.5.2"  # modifié par release.py
+VERSION = "1.6.0"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -270,7 +270,7 @@ class Capture:
                 return
 
     def occupe(self, cote):
-        return self.presse or (self.complet if cote == "t3" else self.desktop.reste)
+        return self.presse or (self.complet or self.sessions.reste if cote == "t3" else self.desktop.reste)
 
     def _t3(self):
         with closing(transfert.lire_seule(self.source)) as s, closing(self.archive.ouvrir()) as c:
@@ -359,7 +359,7 @@ class Capture:
         self.rev, avant = lire_meta(c, "rev", 0), lire_meta(c, "rev", 0)
         touches = (copie or self.sessions).passer(
             lambda genre: [d for _, d in entites(c, genre)], lambda cle: lire_meta(c, cle),
-            lambda cle, v: ecrire_meta(c, cle, v), lambda *a: self._poser(c, *a), self.presse or bool(copie), 3 if copie else math.inf)
+            lambda cle, v: ecrire_meta(c, cle, v), lambda *a: self._poser(c, *a), self.presse or bool(copie), 3)
         if self.rev != avant:
             ecrire_meta(c, "rev", self.rev)
         return touches
@@ -388,9 +388,11 @@ def entites(c, genre, fil=None):
 def modele(sel):
     if not sel:
         return ""
-    options = ", ".join(str(o.get("value")) for o in sel.get("options") or [] if isinstance(o, dict))
-    base = f"{sel.get('instanceId', '?')} · {sel.get('model', '?')}"
-    return base + (f" ({options})" if options else "")
+    reglages = {o.get("id"): o.get("value") for o in sel.get("options") or [] if isinstance(o, dict)}
+    effort = next((reglages.pop(k) for k in ("effort", "reasoningEffort", "thought_level") if reglages.get(k)), None)
+    options = [f"effort {effort}" if effort else "effort non précisé"] \
+        + [k if v is True else f"{k} : {v}" for k, v in reglages.items() if v not in (None, False, "", "default")]
+    return f"{sel.get('instanceId', '?')} · {sel.get('model', '?')} ({', '.join(options)})"
 
 
 def conversations(c):
@@ -502,7 +504,7 @@ def normaliser(d):
             for x in d.get("results") or []))
     elif t == "subagent":
         e.update(genre="sousagent", titre=d.get("title") or "Sous-agent", lien=d.get("childThreadId"),
-                 texte=f"Lancé sur **{d.get('providerInstanceId') or d.get('driver')}**")
+                 texte=f"Lancé sur **{modele(d.get('modelSelection')) or d.get('providerInstanceId') or d.get('driver')}**")
         section("Consigne", d.get("prompt"))
         section("Résultat", d.get("result"))
     elif t == "compaction":
@@ -675,7 +677,12 @@ def mesurer(c, fil):
         if a and b:
             actif += (b - a).total_seconds()
     en_cours = next((d.get("startedAt") for d in tours if d.get("status") in ACTIFS), None)
-    return {"tours": len(tours), "actif": actif, "en_cours_depuis": en_cours, "jetons": jetons(c, fil)}
+    effort = journal.efforts([d for _, d in entites(c, "appel", fil)])
+    if not effort:  # côté Claude avant la 1.6 : le réglage du tour y vient déjà du journal de l'agent
+        lus = [o["value"] for d in tours for o in d["modelSelection"]["options"]] if tours and all(
+            (d.get("modelSelection") or {}).get("instanceId") == "Claude" for d in tours) else []
+        effort = ", ".join(dict.fromkeys(lus))
+    return {"tours": len(tours), "actif": actif, "en_cours_depuis": en_cours, "jetons": jetons(c, fil), "effort": effort}
 
 
 IMPORTEE = "**Conversation importée depuis un autre ordi ("  # relu à l'arrivée par `tenue_ailleurs` : ne pas changer
@@ -719,15 +726,17 @@ def bilan(conv, fils, noms, mesures):
 
     l += ["## Vue d'ensemble", "", f"- Projet : {conv['projet']}",
           f"- Du {heure(conv['cree'], '%d/%m/%Y %H:%M')} au {heure(conv['derniere'], '%d/%m/%Y %H:%M')}", "",
-          "| Fil | Fichier | Agent | Tours | Temps actif (tours finis) | Étapes | Échecs | Compactages | Jetons lus | dont cache | Jetons écrits |",
-          "|---|---|---|---|---|---|---|---|---|---|---|"]
+          "| Fil | Fichier | Agent et effort demandés | Effort réel | Tours | Temps actif (tours finis) | Étapes | Échecs | Compactages "
+          "| Jetons lus | dont cache | Jetons écrits |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for n, x in enumerate(infos):
         m, es, j = mesures[x["id"]], fils[x["id"]], mesures[x["id"]]["jetons"]
         chiffres = [nombre(j[k]) if j["entree"] or j["sortie"] else "non fourni" for k in ("entree", "cache", "sortie")]
-        l.append(f"| {'S%d' % n if n else 'P'} {resume(x['titre'], 70)} | `{noms[x['id']]}` | {x['modele']} | {m['tours']} | {duree(m['actif'])} "
+        l.append(f"| {'S%d' % n if n else 'P'} {resume(x['titre'], 70)} | `{noms[x['id']]}` | {x['modele']} | {m['effort'] or 'non mesuré'} | {m['tours']} | {duree(m['actif'])} "
                  f"| {len(es)} | {sum(bool(e.get('echec')) for e in es)} | {sum(e['genre'] == 'compactage' for e in es)} "
                  f"| {' | '.join(chiffres)} |")
-    l.append("")
+    l += ["", "« Effort réel » : l'effort que l'agent a noté lui-même à chaque réponse, dans son propre journal (détail dans `journal.md`). "
+          "C'est lui qui fait foi. « Non mesuré » : ce journal n'a pas pu être lu, on ne connaît que l'effort demandé, noté à côté du modèle.", ""]
 
     def liste(titre, note, lignes, vide):
         l.extend([f"## {titre}", ""] + ([note, ""] if note and lignes else []) + (lignes or [vide]) + [""])
@@ -829,7 +838,7 @@ def dossier_existant(base, conv, connus=None):
 
 class Documents:
     LIGNES_MAX, CARS_MAX = 40, 4000
-    FORMAT = 2  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
+    FORMAT = 3  # à augmenter quand les documents changent de forme : ils sont alors tous réécrits
 
     def __init__(self, archive, dossier):
         self.archive, self.dossier = archive, dossier
@@ -862,7 +871,7 @@ class Documents:
                 ecrire_si_change(dossier / "A-LIRE-EN-PREMIER.md", bilan(conv, fils, noms, mesures))
                 for info in infos:
                     ecrire_si_change(dossier / noms[info["id"]],
-                                     self._document(info, conv, fils[info["id"]], noms, dossier))
+                                     self._document(info, conv, fils[info["id"]], noms, dossier, mesures[info["id"]]["effort"]))
                 brut = []
                 for i in noms:
                     for r in c.execute("select genre, id, supprime, json from entites where fil=? order by rev", (i,)):
@@ -891,7 +900,7 @@ class Documents:
         ecrire_si_change(dossier / "journal.md", md)
         ecrire_si_change(dossier / "journal.jsonl", brut)
 
-    def _document(self, info, conv, elements, noms, dossier):
+    def _document(self, info, conv, elements, noms, dossier, effort):
         principal = info is conv
         remonte = "" if principal else "../"
         l = [f"# {info['titre']}", ""]
@@ -899,7 +908,7 @@ class Documents:
             l += ["Déroulé complet du fil principal. Le bilan chiffré est dans `A-LIRE-EN-PREMIER.md`.", ""]
         else:
             l += [f"Déroulé complet d'un sous-agent de « {conv['titre']} » (`../conversation.md`).", ""]
-        l += [f"Agent : {info['modele']}", ""] + ([avertir(conv), ""] if conv["importe"] else [])
+        l += [f"Agent : {info['modele']}" + (f". Effort réellement utilisé : {effort}" if effort else ""), ""] + ([avertir(conv), ""] if conv["importe"] else [])
         jour = None
         for e in elements:
             j = heure(e["quand"], "%d/%m/%Y")

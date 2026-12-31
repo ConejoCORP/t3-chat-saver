@@ -1,5 +1,11 @@
 # Nouveautés
 
+## 1.6.0
+
+- **Effort réel de chaque agent** : l'appli relève dans les journaux de Claude, Codex et Antigravity l'effort vraiment utilisé à chaque réponse. Il s'affiche en haut de la conversation et, dans l'export, pour chaque fil et sous-agent, à côté de l'effort demandé.
+- L'effort demandé est écrit en toutes lettres : « effort medium », ou « effort non précisé » si T3 n'en donne pas.
+- Les journaux encore présents sur le PC sont relus une fois, pour compléter les anciennes conversations.
+
 ## 1.5.2
 
 - **Deux ordis, un seul dossier d'envoi** : une conversation importée d'un autre ordi ne remplace plus sur le NAS la copie plus récente que cet ordi envoie lui-même.

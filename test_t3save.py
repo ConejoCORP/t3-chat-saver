@@ -91,8 +91,8 @@ class Cas(Base):
         self.t3.element("c", 2, type="compaction", beforeTokenCount=367073, afterTokenCount=16753)
         e = self.elements()
         titres = [x["titre"] for x in e.values() if x["genre"] == "changement"]
-        self.assertEqual(titres, ["Agent : claudeAgent · opus",
-                                  "Changement d'agent : claudeAgent · opus → codex · gpt (high)"])
+        self.assertEqual(titres, ["Agent : claudeAgent · opus (effort non précisé)",
+                                  "Changement d'agent : claudeAgent · opus (effort non précisé) → codex · gpt (effort high)"])
         self.assertEqual(e["c"]["genre"], "compactage")
 
     def test_type_inconnu_garde_tout(self):
@@ -511,6 +511,36 @@ class Journal(Base):
         self.session({**appel, "message": {**appel["message"], "id": "m2"}})
         self.assertEqual(sum(x["action"] == "jetons" for x in self.lignes()[1]), 2)
 
+    def test_effort_reel(self):
+        self.t3.mettre("fil_agent", "provider-thread.updated", id="pt", threadId="fil-a", appThreadId="fil-a", driver="claudeAgent",
+                       nativeThreadRef={"nativeId": "sess-1"})
+        self.t3.mettre("tour", "run.updated", id="r1", threadId="fil-a", ordinal=1, status="completed",
+                       modelSelection={**OPUS, "options": [{"id": "effort", "value": "medium"}, {"id": "ultracode", "value": False}]},
+                       startedAt="2026-01-01T10:00:00.000Z", completedAt="2026-01-01T10:09:00.000Z")
+
+        def reponse(n, **d):
+            return {"type": "assistant", "timestamp": f"2026-01-01T10:0{n}:00.000Z", **d,
+                    "message": {"id": f"m{n}", "model": "opus", "usage": {"input_tokens": 1, "output_tokens": 1}}}
+        self.session(reponse(1, effort="high"), reponse(2, effort="high"), reponse(3, effort="medium"))
+        attendu = "high (2 réponses), medium (1 réponse)"
+        dossier, l = self.lignes()
+        self.assertEqual([x["effort"] for x in l if x["action"] == "jetons"], ["high", "high", "medium"])
+        self.assertEqual([x["effort"] for x in l if x["action"] == "fin du tour"], [attendu])
+        self.assertIn(attendu, (dossier / "A-LIRE-EN-PREMIER.md").read_text("utf-8"))
+        self.assertIn("opus (effort medium)", (dossier / "conversation.md").read_text("utf-8"))
+
+        # Journaux lus par une version qui ne relevait pas l'effort : ils sont relus une fois, sans doublon.
+        with closing(self.app.archive.ouvrir()) as c, c:
+            for r, d in t3save.entites(c, "appel"):
+                d.pop("effort")
+                c.execute("update entites set json=? where genre='appel' and id=?", (json.dumps(d), r["id"]))
+            t3save.ecrire_meta(c, "session:sess-1.jsonl", t3save.lire_meta(c, "session:sess-1.jsonl")[:2])
+        self.assertEqual([x["effort"] for x in self.lignes()[1] if x["action"] == "jetons"], ["high", "high", "medium"])
+
+    def test_effort_antigravity(self):
+        self.assertEqual(journal.efforts([{"quand": "", "modele": "gemini-4-low"}]), "low")
+        self.assertEqual(journal.efforts([{"quand": "", "modele": "opus"}]), "")
+
     def agent(self, driver, ident):
         self.t3.mettre("fil_agent", "provider-thread.updated", id="pt", threadId="fil-a", appThreadId="fil-a", driver=driver,
                        nativeThreadRef={"nativeId": ident})
@@ -550,7 +580,7 @@ class Journal(Base):
                   {"type": "compaction", "encrypted_content": "SECRET" * 10}]
         self.ecrire(f"codex/sessions/2026/01/01/rollout-2026-01-01T10-00-00-{self.IDENT}.jsonl",
                     ligne("10:00:00.000", "session_meta", id=self.IDENT, base_instructions="SECRET"),
-                    ligne("10:00:01.000", "turn_context", model="gpt", user_instructions="SECRET"),
+                    ligne("10:00:01.000", "turn_context", model="gpt", effort="medium", user_instructions="SECRET"),
                     *appel("10:01:10.000", "a", entete + "x" * 100, "exec-1"), jetons("10:01:11.000", 110, 100, 60, 10, 110),
                     jetons("10:01:12.000", 110, 100, 60, 10, 110),
                     *appel("10:01:20.000", "b", entete + "Warning: truncated output (original token count: 9)\n" + "y" * 948, "exec-2", "exec-3"),
@@ -563,6 +593,9 @@ class Journal(Base):
             par.setdefault(x["action"], []).append(x)
         self.assertEqual([(x["modele"], x["jetons_lus"], x["jetons_relus_du_cache"], x["jetons_ecrits"]) for x in par["jetons"]],
                          [("gpt", 40, 60, 10), ("gpt", 5, 40, 5)])  # le relevé répété n'est pas compté deux fois
+        self.assertEqual([x["effort"] for x in par["jetons"]], ["medium"] * 2)
+        bilan = (dossier / "A-LIRE-EN-PREMIER.md").read_text("utf-8")
+        self.assertIn("| medium | 1 |", bilan)  # effort réel, même s'il n'est pas celui demandé
         fin = par["fin du tour"][0]  # la dernière réponse, arrivée dans la seconde, compte dans le tour
         self.assertEqual((fin["jetons_lus"], fin["jetons_relus_du_cache"], fin["jetons_ecrits"]), (45, 100, 15))
         c = par["compactage"][0]

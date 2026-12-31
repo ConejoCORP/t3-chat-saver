@@ -11,6 +11,7 @@ import math
 import os
 import re
 import time
+from collections import Counter
 from pathlib import Path
 
 import transfert
@@ -36,6 +37,7 @@ def resume(texte, maxi):
 class Sessions:
     """Suit les journaux de session au fil de l'eau : seules les lignes nouvelles sont lues."""
     PAUSE = 10
+    LECTURE = 2  # à augmenter quand on relève une mesure de plus : les journaux encore présents sont alors relus une fois
 
     def __init__(self, dossier=SESSIONS, codex=CODEX, t3=transfert.T3):
         """`t3` : le dossier de T3, où Antigravity range ses journaux quand c'est T3 qui le lance."""
@@ -67,7 +69,9 @@ class Sessions:
             cle, chemin, fil, lecteur = self.reste.pop(0)
             try:
                 lu = lire(cle) or 0
-                debut, etat = lu if isinstance(lu, list) else (lu, {})  # `etat` : ce que le lecteur retient d'une ligne à l'autre
+                debut, etat, lecture = [*lu, 1][:3] if isinstance(lu, list) else (lu, {}, 1)  # `etat` : ce que le lecteur retient d'une ligne à l'autre
+                if lecture != self.LECTURE:
+                    debut, etat = 0, {}
                 taille = chemin.stat().st_size
                 if taille == debut:
                     continue
@@ -83,9 +87,11 @@ class Sessions:
                         for genre, ident, donnees in mesures(lecteur, ligne, etat):
                             if poser(genre, ident, fil, donnees):
                                 touches.add(fil)
-                ecrire(cle, [debut, etat])
+                ecrire(cle, [debut, etat, self.LECTURE])
             except OSError as e:
                 log.info("journal de session illisible %s : %s", chemin, e)
+        if self.reste:
+            self.prochaine = 0
         return touches
 
 
@@ -110,7 +116,8 @@ def extraire(ligne, etat):
         yield "appel", message["id"], {
             "quand": quand, "modele": message.get("model"),
             "lus": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0),
-            "relus": u.get("cache_read_input_tokens") or 0, "ecrits": u.get("output_tokens") or 0}
+            "relus": u.get("cache_read_input_tokens") or 0, "ecrits": u.get("output_tokens") or 0,
+            **({"effort": d["effort"]} if d.get("effort") else {})}
     elif d.get("isCompactSummary"):
         yield "resume", d["uuid"], {"quand": quand, "texte": sortie_outil(contenu)}
     elif d.get("type") == "user" and isinstance(contenu, list):
@@ -168,7 +175,7 @@ def extraire_codex(ligne, etat):
     p, quand = d.get("payload") or {}, d.get("timestamp")
     sorte = p.get("type")
     if d.get("type") == "turn_context":
-        etat["modele"] = p.get("model")
+        etat.update(modele=p.get("model"), effort=p.get("effort"))
     elif d.get("type") == "compacted":
         texte, chiffre = _garde_codex(p)
         etat["compactage"] = {"quand": quand, "texte": texte, "chiffre": chiffre, "avant": etat.get("contexte")}
@@ -184,7 +191,7 @@ def extraire_codex(ligne, etat):
             etat.update(total=total, contexte=u["total_tokens"])
             yield "appel", f"{etat['session']}:{total}", {
                 "quand": quand, "modele": etat.get("modele"), "lus": u["input_tokens"] - relus, "relus": relus,
-                "ecrits": u.get("output_tokens") or 0}
+                "ecrits": u.get("output_tokens") or 0, **({"effort": etat["effort"]} if etat.get("effort") else {})}
     elif sorte == "item_completed":
         ouverts, item = etat.get("ouverts") or {}, p.get("item") or {}
         if len(ouverts) == 1 and item.get("type") in ("CommandExecution", "McpToolCall", "Extension", "ImageView"):
@@ -484,6 +491,20 @@ def fin_reelle(tour, appels):
     return fin
 
 
+def effort(appel):
+    """Effort réellement utilisé pour une réponse, None si l'agent ne l'a pas noté. Antigravity l'écrit au bout du nom du modèle."""
+    m = re.search(r"-(minimal|low|medium|high|xhigh|max)$", appel.get("modele") or "")
+    return appel.get("effort") or (m and m[1])
+
+
+def efforts(appels):
+    """Résumé des efforts utilisés, dans l'ordre : « medium », ou « high (12 réponses), medium (3) » s'il a changé. Vide si rien n'est noté."""
+    vus = Counter(effort(a) or "non noté" for a in sorted(appels, key=lambda a: a["quand"]) if a.get("modele") != "<synthetic>")
+    if set(vus) <= {"non noté"}:
+        return ""
+    return next(iter(vus)) if len(vus) == 1 else ", ".join(f"{e} ({nombre(n)} réponse{'s' * (n > 1)})" for e, n in vus.items())
+
+
 def usage_appels(appels, debut=None, fin=None):
     dedans = [a for a in appels if (not debut or a["quand"] >= debut) and (not fin or a["quand"] <= fin)]
     return tuple(sum(a[k] for a in dedans) for k in ("lus", "relus", "ecrits")) if dedans else None
@@ -511,7 +532,7 @@ def actions(chat, elements, bruts, appels, tours, tours_agent):
             for r in nouvelles:
                 r["fichier_ouvert_apres"] = None
     for x in appels:
-        lignes.append({"quand": x["quand"], "chat": chat, "action": "jetons", "modele": x["modele"], "jetons_lus": x["lus"],
+        lignes.append({"quand": x["quand"], "chat": chat, "action": "jetons", "modele": x["modele"], "effort": effort(x), "jetons_lus": x["lus"],
                        "jetons_relus_du_cache": x["relus"], "jetons_ecrits": x["ecrits"]})
     demandes = {}
     for e in elements:
@@ -529,7 +550,7 @@ def actions(chat, elements, bruts, appels, tours, tours_agent):
         jetons = jetons or usage_appels(appels, debut, fin)
         lignes.append({"quand": fin, "chat": chat, "action": "fin du tour", "tour": d.get("ordinal"),
                        "statut": {"completed": "terminé", "interrupted": "interrompu", "failed": "planté"}.get(d.get("status"), d.get("status")),
-                       "duree_s": secondes(debut, fin),
+                       "duree_s": secondes(debut, fin), "effort": efforts([a for a in appels if debut <= a["quand"] <= fin]) or None,
                        **(dict(zip(("jetons_lus", "jetons_relus_du_cache", "jetons_ecrits"), jetons), source_jetons=source) if jetons else {})})
     return lignes
 
@@ -588,11 +609,11 @@ def _ligne(a):
         details = [temps, f"{garde} : {nombre(a['resume_caracteres'])} caractères, dans `{a['resume_fichier']}`"
                    if a.get("resume_fichier") else "résumé non disponible"]
     elif t == "jetons":
-        tete = _jetons(a)[0].upper() + _jetons(a)[1:]
+        tete, details = _jetons(a)[0].upper() + _jetons(a)[1:], [a.get("effort") and f"effort {a['effort']}"]
     elif t == "début du tour":
         tete = f"DÉBUT DU TOUR {a['tour']}" + (f" : {resume(a['demande'], 200)}" if a.get("demande") else "")
     elif t == "fin du tour":
-        tete, details = f"FIN DU TOUR {a['tour']}", [a["statut"], temps, _jetons(a)]
+        tete, details = f"FIN DU TOUR {a['tour']}", [a["statut"], temps, a.get("effort") and f"effort {a['effort']}", _jetons(a)]
     elif t == "modification":
         tete, details = f"Modification : {a['fichier']}", [statut]
     elif t == "sous-agent":
