@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 import winreg
@@ -137,16 +138,20 @@ class MisesAJour:
         self.racine, self.version = Path(racine), version
         self.lire, self.ecrire, self.redemarrer = lire, ecrire, redemarrer
         self.info = self.release = None
-        self.message = ""
+        self.message, self.cherche = "", None  # dernière recherche réussie
         self.verrou = threading.Lock()
 
     def surveiller(self, arret, prevenir):
         """Au lancement, puis toutes les 6 heures : l'appli peut rester ouverte des semaines."""
         annoncee = None
         while not arret.is_set():
-            self.verifier()
-            if self.info and self.info["version"] != annoncee:
-                annoncee = self.info["version"]
+            if self.lire("maj_auto") is not False:
+                self.verifier()
+                if self.info and self.lire("maj_installer"):
+                    self.installer()
+            info = self.info
+            if info and not info["en_cours"] and info["version"] != annoncee:
+                annoncee = info["version"]
                 prevenir(f"La version {annoncee} est disponible. Ouvre-moi pour l'installer.")
             arret.wait(INTERVALLE)
 
@@ -158,6 +163,7 @@ class MisesAJour:
                 log.info("mise à jour : %s", e)
                 self.message = str(e) if manuel else self.message
                 return
+            self.cherche = time.time()
             etiquette = (release.get("tag_name") or "").lstrip("v")
             if nombres(etiquette) > nombres(self.version) and (manuel or etiquette != self.lire("version_ignoree")):
                 self.release = release

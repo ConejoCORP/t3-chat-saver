@@ -167,6 +167,55 @@ class Cas(Base):
         copie.rename(ailleurs)
         self.assertEqual(self.app.chemin("fil-a", copie=True), ailleurs)
 
+    def test_reglages(self):
+        self.assertEqual(self.app.reglages, {"maj_auto": True, "maj_installer": False, "reduire": True, "prevenir": "echec"})
+        for cle, valeur in (("maj_auto", 1), ("maj_auto", "oui"), ("prevenir", "parfois"), ("prevenir", True), ("destination", "x"), (None, None), ("demarrage", "oui")):
+            self.assertFalse(self.app.regler(cle, valeur), (cle, valeur))
+        self.assertTrue(self.app.regler("maj_installer", True))
+        self.assertTrue(self.app.regler("prevenir", "toujours"))
+        self.assertEqual((self.app.lire("maj_installer"), self.app.lire("prevenir"), self.app.lire("destination")), (True, "toujours", None))
+        self.elements()
+        self.app.documents.ecrire(self.app.conversations()[0])
+        place = self.app.place_prise()
+        self.assertEqual(place["conversations"], sum(f.stat().st_size for f in (self.d / "conversations").rglob("*") if f.is_file()))
+        self.assertEqual(self.app.lieu("conversations"), self.d / "conversations")
+        for nom in ("envoi", "ailleurs"):
+            with self.assertRaises(OSError):
+                self.app.lieu(nom)
+
+    def test_lancer_avec_windows(self):
+        self.app.lien = self.d / "Démarrage d'essai" / "T3 Chat Saver.lnk"
+        self.app.lien.parent.mkdir()
+        self.assertTrue(self.app.regler("demarrage", True))
+        contenu = self.app.lien.read_bytes().replace(b"\0", b"")
+        self.assertIn(b"pythonw.exe", contenu)
+        self.assertIn(b't3save.py" --reduite', contenu)
+        self.app.regler("demarrage", False)
+        self.app.regler("demarrage", False)
+        self.assertFalse(self.app.lien.exists())
+
+    def test_prevenir_de_l_envoi(self):
+        bulles = []
+        self.app.prevenir = bulles.append
+
+        def nuit(jour, ok, message="détail"):
+            self.app.envoi.update(ok=ok, message=message)
+            self.app.signaler_envoi(jour)
+            return len(bulles)
+        self.assertEqual([nuit("lundi", False), nuit("lundi", False), nuit("lundi", True), nuit("mardi", False), nuit("mercredi", None)], [1, 1, 1, 2, 2])
+        self.app.regler("prevenir", "jamais")
+        self.assertEqual(nuit("jeudi", False), 2)
+        self.app.regler("prevenir", "toujours")
+        self.assertEqual(nuit("vendredi", True), 3)
+
+    def test_supprimee_n_est_plus_en_cours(self):
+        self.t3.mettre("tour", "run.updated", id="r", threadId="fil-a", status="running", ordinal=1)
+        self.elements()
+        self.assertTrue(self.app.conversations()[0]["actif"])
+        self.t3.fil("fil-a", "Projet: test?", deletedAt="2026-01-01T11:00:00.000Z")
+        self.elements()
+        self.assertFalse(self.app.conversations()[0]["actif"])
+
     def test_documents_sans_reecriture_inutile(self):
         ecrits = []
         self.app.documents.ecrire = lambda conv: ecrits.append(conv["rev_totale"])
@@ -749,6 +798,24 @@ class MiseAJour(unittest.TestCase):
                 maj.remplacer(self.d, self.zip(**fichiers))
         self.assertEqual((self.d / "t3save.py").read_text(), "ancien = 1")
         self.assertEqual((self.d / "donnees/archive.sqlite").read_text("utf-8"), "précieux")
+
+    def test_recherche_et_installation_automatiques(self):
+        notes, faits, bulles = {}, [], []
+        m = maj.MisesAJour(self.d, "1.0.0", notes.get, notes.__setitem__, lambda: faits.append("redémarre"))
+
+        def tour(**reglages):
+            notes.clear(), notes.update(reglages), faits.clear(), bulles.clear()
+            m.info = m.release = None
+            arret = mock.Mock(is_set=mock.Mock(side_effect=[False, True]))
+            with mock.patch.object(maj, "derniere_version", lambda: faits.append("cherche") or {"tag_name": "v1.1.0"}), \
+                    mock.patch.object(maj, "telecharger", lambda r: self.zip(**{"t3save.py": "nouveau = 2"})), mock.patch.object(maj, "noter_version"):
+                m.surveiller(arret, bulles.append)
+            return faits, len(bulles)
+        self.assertEqual(tour(), (["cherche"], 1))
+        self.assertEqual((self.d / "t3save.py").read_text(), "ancien = 1")
+        self.assertEqual(tour(maj_auto=False, maj_installer=True), ([], 0))
+        self.assertEqual(tour(maj_installer=True), (["cherche", "redémarre"], 0))
+        self.assertEqual((self.d / "t3save.py").read_text(), "nouveau = 2")
 
     def test_versions(self):
         self.assertGreater(maj.nombres("v1.10.0"), maj.nombres("1.9.3"))

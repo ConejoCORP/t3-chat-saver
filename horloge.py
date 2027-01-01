@@ -4,7 +4,11 @@ Réduire la fenêtre la ferme pour de bon : il ne reste que l'icône et la captu
 """
 import ctypes
 import logging
+import os
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from ctypes import wintypes as w
 
 log = logging.getLogger("t3-chat-saver")
@@ -111,6 +115,30 @@ def choisir_dossier(titre, question):
         ole.CoUninitialize()
 
 
+def lien_demarrage(titre):
+    """Raccourci qui lance l'appli avec Windows : le même que celui de l'installateur."""
+    tampon = ctypes.create_unicode_buffer(260)
+    ctypes.windll.shell32.SHGetFolderPathW(None, 7, None, 0, tampon)  # dossier « Démarrage » de ce compte
+    return Path(tampon.value) / f"{titre}.lnk"
+
+
+def lancer_avec_windows(lien, racine, actif):
+    """Crée ou retire le raccourci de démarrage. L'appli y démarre réduite près de l'horloge."""
+    if not actif:
+        lien.unlink(missing_ok=True)
+        return
+    python = Path(sys.executable).with_name("pythonw.exe")
+    env = dict(os.environ, LIEN=str(lien), PROGRAMME=str(python if python.exists() else sys.executable), RACINE=str(racine))
+    commande = ("$r = (New-Object -ComObject WScript.Shell).CreateShortcut($env:LIEN); $r.TargetPath = $env:PROGRAMME; "
+                "$r.Arguments = '\"' + $env:RACINE + '\\t3save.py\" --reduite'; $r.WorkingDirectory = $env:RACINE; "
+                "$r.IconLocation = $env:RACINE + '\\icone.ico'; $r.Save()")
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", commande], env=env, capture_output=True, text=True,
+                       timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    if r.returncode or not lien.exists():
+        log.warning("raccourci de démarrage : %s", r.stderr)
+        raise OSError("Windows a refusé le raccourci de démarrage")
+
+
 def attendre_processus(pid, secondes=30):
     poignee = k32.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
     if poignee:
@@ -148,10 +176,10 @@ def montrer(titre):
 class Icone(threading.Thread):
     """`actions` : liste de (libellé, fonction). La première répond aussi au clic gauche."""
 
-    def __init__(self, titre, chemin_ico, actions, etat, reduite):
+    def __init__(self, titre, chemin_ico, actions, etat, reduite, ranger=lambda: True):
         super().__init__(daemon=True)
         self.titre, self.chemin, self.actions = titre, str(chemin_ico), actions
-        self.etat, self.reduite = etat, reduite
+        self.etat, self.reduite, self.ranger = etat, reduite, ranger
         self.hwnd = None
         self.prete = threading.Event()
 
@@ -230,7 +258,7 @@ class Icone(threading.Thread):
         if aide != self.bulle_aide:
             self.bulle_aide = aide
             self._notifier(NIM_MODIFY, NIF_TIP)
-        for h in fenetres(self.titre):
+        for h in fenetres(self.titre) if self.ranger() else []:
             if u32.IsIconic(h):
                 u32.PostMessageW(h, WM_CLOSE, 0, 0)
                 self.reduite()

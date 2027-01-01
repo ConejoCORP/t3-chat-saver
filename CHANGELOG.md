@@ -1,5 +1,14 @@
 # Nouveautés
 
+## 1.9.0
+
+- **Onglet Paramètres**, en bas à gauche. Le dossier et l'heure d'envoi, le réimport, la version et l'arrêt y sont rangés : la colonne ne garde que tes conversations et le bouton d'envoi.
+- **Mises à jour** : bouton de recherche, recherche automatique, installation automatique si tu l'actives, liste des nouveautés.
+- **Affichage** : taille du texte, ouverture sur le résumé ou sur les derniers messages, conversations récentes seulement, logiciels montrés dans la colonne.
+- **Programme** : lancer avec Windows, réduire ou non près de l'horloge, redémarrer, journal des erreurs, place prise sur le PC.
+- L'appli prévient si l'envoi automatique échoue, une fois par jour au plus. Ça se règle aussi.
+- Une conversation supprimée de T3 pendant qu'elle travaillait ne s'affiche plus « en cours » pour toujours.
+
 ## 1.8.0
 
 - **Clic droit** sur une conversation, un sous-agent ou un projet : copier son chemin, sur ce PC ou dans le dossier d'envoi, copier son nom, ouvrir son dossier. Une conversation s'envoie aussi de là.

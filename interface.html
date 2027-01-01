@@ -57,16 +57,31 @@ aside { border-right: 1px solid var(--trait); display: flex; flex-direction: col
 .jauge i { display: block; height: 100%; background: var(--encre); transition: width .3s; }
 .pied p { font-size: 12px; color: var(--doux); margin: 8px 2px 0; overflow-wrap: anywhere; }
 .pied p.ko { color: var(--alerte); }
-.reglage { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--doux); }
-.pied #ou { display: flex; color: var(--encre); margin-top: 3px; white-space: nowrap; }
+#ou { display: flex; white-space: nowrap; }
 #ou span { overflow: hidden; text-overflow: ellipsis; white-space: pre; } #ou span:first-child { flex: 0 1 auto; min-width: 0; } #ou span:last-child { flex: none; max-width: calc(100% - 3.2em); } #ou span[hidden] + span { max-width: 100%; }
-.reglage .inter { position: relative; top: 0; right: 0; flex: none; } .reglage label { flex: 1; } #heure:disabled { opacity: .45; }
-.petit, #heure { background: none; border: 1px solid var(--trait); border-radius: 6px; padding: 3px 9px; font: inherit; font-size: 12px; color: var(--encre); color-scheme: dark; }
-.petit:hover, #heure:hover { border-color: var(--doux); }
-.pied p .lien { text-decoration: underline; text-underline-offset: 3px; }
-.liens { display: flex; justify-content: space-between; gap: 10px; margin: 9px 2px 0; }
+.petit, #heure, select { background: none; border: 1px solid var(--trait); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 12.5px; color: var(--encre); color-scheme: dark; white-space: nowrap; }
+select { background: var(--carte); cursor: pointer; }
+.petit:hover:enabled, #heure:hover:enabled, select:hover { border-color: var(--doux); } .petit:disabled, #heure:disabled { opacity: .5; cursor: default; }
+.petit.danger:hover { border-color: var(--alerte); color: var(--alerte); }
+#reglages { display: flex; align-items: center; gap: 9px; width: 100%; background: none; border: 0; border-radius: 8px; padding: 7px 9px; margin-top: 8px; text-align: left; font-size: 13.5px; }
+#reglages:hover { background: var(--survol); } #reglages[aria-expanded=true] { background: var(--choix); }
+#reglages svg { width: 15px; height: 15px; flex: none; color: var(--doux); }
 .lien { background: none; border: 0; padding: 0; color: var(--doux); font-size: 12px; text-align: left; }
 .lien:hover { color: var(--encre); text-decoration: underline; text-underline-offset: 3px; }
+#cachees { padding: 14px 9px 4px; font-size: 12px; color: var(--doux); } #cachees .lien { display: block; text-decoration: underline; text-underline-offset: 3px; }
+
+/* L'onglet Paramètres, posé par-dessus la conversation */
+#parametres { position: absolute; inset: 0; z-index: 3; background: var(--fond); overflow-y: auto; outline: none; }
+#parametres .page { max-width: 720px; margin: 0 auto; padding: 22px 24px 60px; }
+.partete { display: flex; align-items: center; justify-content: space-between; } .partete h1 { font-size: 19px; font-weight: 620; }
+#parametres h2 { font-size: 13px; font-weight: 600; margin: 26px 0 8px; color: var(--doux); }
+#parametres .carte { border: 1px solid var(--trait); border-radius: 12px; background: var(--carte); }
+.rang { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 11px 16px; min-height: 56px; }
+.rang + .rang, #logiciels + .rang { border-top: 1px solid var(--trait); }
+.rang > div { flex: 1; min-width: 0; } .rang b { display: block; font-weight: 500; font-size: 13.5px; }
+.rang small { display: block; font-size: 12px; color: var(--doux); overflow-wrap: anywhere; } .rang small:empty { display: none; } .rang small.ko { color: var(--alerte); }
+.rang > span { display: flex; align-items: center; gap: 8px; flex: none; }
+.rang .inter { position: relative; top: 0; right: 0; flex: none; }
 #maj { width: 100%; background: var(--choix); border: 1px solid #6b8cff66; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; text-align: left; font-size: 13px; }
 #maj:hover { border-color: var(--k-messages); }
 #maj b { font-weight: 580; display: block; } #maj span { color: var(--doux); font-size: 12px; }
@@ -87,7 +102,7 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 .filtre[aria-pressed=false] { color: var(--doux); opacity: .75; } .filtre[aria-pressed=false]::before { background: none; box-shadow: inset 0 0 0 1.5px var(--k); }
 .filtre span { font-variant-numeric: tabular-nums; color: var(--doux); }
 #chercher { width: 170px; background: var(--carte); border: 1px solid var(--trait); border-radius: 7px; padding: 4px 10px; font-size: 13px; }
-#fil { flex: 1; overflow-y: auto; padding: 20px 24px 80px; }
+#fil { flex: 1; overflow-y: auto; padding: 20px 24px 80px; font-size: var(--taille, 14px); }
 #fil > * { max-width: 900px; margin-inline: auto; }
 #fil > .vide { color: var(--doux); margin-top: 16vh; text-align: center; max-width: 420px; }
 
@@ -103,7 +118,6 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 .inter::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #c9ccd2; transition: transform .15s; }
 .inter[aria-checked=true] { background: var(--k-commandes); } .inter[aria-checked=true]::after { transform: translateX(12px); background: #fff; }
 .inter::before { content: ""; position: absolute; inset: -8px; }
-#cotenote { padding: 0 14px 6px; display: flex; gap: 8px; justify-content: space-between; }
 #invite { padding: 18px 8px; font-size: 13px; color: var(--doux); } #invite p { margin: 0 0 12px; } #invite b { color: var(--encre); font-weight: 580; }
 
 /* La frise en haut : une piste par type d'étape */
@@ -132,11 +146,11 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 #resume .deux { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 22px 34px; }
 #resume h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
 #resume h2:not(:first-child) { margin-top: 20px; }
-.saut { display: flex; gap: 10px; width: 100%; background: none; border: 0; border-radius: 7px; padding: 4px 8px; margin-left: -8px; text-align: left; font-size: 13px; line-height: 1.45; }
+.saut { display: flex; gap: 10px; width: 100%; background: none; border: 0; border-radius: 7px; padding: 4px 8px; margin-left: -8px; text-align: left; font-size: .929em; line-height: 1.45; }
 .saut:hover { background: var(--survol); }
 .saut time, .saut small { font: 11.5px/19px var(--mono); color: var(--doux); flex: none; }
 .saut span { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.extrait { max-height: 190px; overflow: hidden; font-size: 13px; -webkit-mask: linear-gradient(#000 70%, transparent); mask: linear-gradient(#000 70%, transparent); }
+.extrait { max-height: 190px; overflow: hidden; font-size: .929em; -webkit-mask: linear-gradient(#000 70%, transparent); mask: linear-gradient(#000 70%, transparent); }
 .extrait.court { -webkit-mask: none; mask: none; }
 #resume .rien { color: var(--doux); font-size: 13px; margin: 0; }
 .el.cible .corps { animation: cible 1.6s ease-out; border-radius: 8px; }
@@ -163,7 +177,7 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 .titre { overflow-wrap: anywhere; }
 
 details, .ligne { border-radius: 8px; }
-summary, .ligne { display: flex; gap: 9px; align-items: center; min-height: 26px; padding: 2px 8px; margin-left: -8px; font-size: 13px; color: var(--doux); list-style: none; border-radius: 7px; }
+summary, .ligne { display: flex; gap: 9px; align-items: center; min-height: 26px; padding: 2px 8px; margin-left: -8px; font-size: .929em; color: var(--doux); list-style: none; border-radius: 7px; }
 summary { cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary:hover, details[open] > summary { color: var(--encre); background: var(--survol); }
@@ -172,11 +186,11 @@ summary .titre, .ligne .titre { flex: 1; min-width: 0; overflow: hidden; text-ov
 details[open] summary .titre { white-space: normal; }
 .etat { font: 11.5px var(--mono); flex: none; opacity: .8; }
 .g-sousagent { padding: 6px 0; } .g-sousagent::after { top: 23px; } .g-sousagent > time { line-height: 42px; }
-.g-sousagent summary { background: var(--carte); border: 1px solid var(--trait); border-radius: 12px; padding: 9px 14px; margin: 0; color: var(--encre); font-size: 13.5px; }
+.g-sousagent summary { background: var(--carte); border: 1px solid var(--trait); border-radius: 12px; padding: 9px 14px; margin: 0; color: var(--encre); font-size: .964em; }
 .g-sousagent summary:hover { background: var(--choix); }
 .dedans { padding: 4px 0 12px; }
 .dedans h4 { margin: 10px 0 4px; font-size: 12px; font-weight: 500; color: var(--doux); }
-pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { margin: 0; font: .893em/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dedans pre { background: var(--carte); border: 1px solid var(--trait); border-radius: 8px; padding: 9px 12px; max-height: 420px; overflow: auto; }
 .voir { margin-top: 7px; background: none; border: 1px solid var(--trait); border-radius: 7px; padding: 3px 10px; font-size: 12.5px; }
 .voir:hover { background: var(--choix); }
@@ -192,10 +206,10 @@ pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-w
 .md h3, .md h4, .md h5 { margin: 1em 0 .4em; font-size: 1.05em; font-weight: 620; }
 .md code { font: .88em var(--mono); background: #ffffff17; padding: .1em .35em; border-radius: 4px; }
 .md pre { background: var(--carte); border: 1px solid var(--trait); border-radius: 8px; padding: 10px 13px; margin: .7em 0; }
-.md pre code { background: none; padding: 0; font-size: 12.5px; }
+.md pre code { background: none; padding: 0; font-size: 1em; }
 .md blockquote { margin: .6em 0; padding-left: 12px; border-left: 2px solid var(--trait); color: var(--doux); }
 .md .tab { overflow-x: auto; }
-.md table { border-collapse: collapse; font-size: 13.5px; }
+.md table { border-collapse: collapse; font-size: .964em; }
 .md th, .md td { border-bottom: 1px solid var(--trait); padding: 5px 16px 5px 0; text-align: left; vertical-align: top; }
 .md th { font-weight: 580; }
 .md a { color: #9db2ff; }
@@ -204,15 +218,16 @@ pre { margin: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-w
 dialog { background: var(--carte); color: var(--encre); border: 1px solid #ffffff24; border-radius: 14px; padding: 22px 24px; width: min(560px, 92vw); }
 dialog::backdrop { background: #000a; }
 dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { color: var(--doux); margin: 0 0 14px; font-size: 13.5px; }
-#notes { max-height: 46vh; overflow-y: auto; border-block: 1px solid var(--trait); padding: 14px 0; }
+.notes { max-height: 46vh; overflow-y: auto; border-block: 1px solid var(--trait); padding: 14px 0; }
 #majerreur { color: var(--alerte); margin: 12px 0 0; }
 .boutons { display: flex; gap: 8px; margin-top: 16px; } .boutons button { border: 1px solid var(--trait); background: none; border-radius: 8px; padding: 7px 13px; font-size: 13.5px; }
-.boutons button:hover { background: var(--choix); } .boutons :first-child { margin-right: auto; }
+.boutons button:hover { background: var(--choix); } .boutons :first-child:not(:last-child) { margin-right: auto; } .boutons :only-child { margin-left: auto; }
 .boutons .nas { width: auto; background: #f1f3f7; } .boutons .nas:hover { background: #fff; }
 @media (max-width: 820px) {
-  body { grid-template-columns: 1fr; grid-template-rows: 38vh 1fr; }
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 38vh minmax(0, 1fr); }
   aside { border-right: 0; border-bottom: 1px solid var(--trait); }
   header, #fil { padding-left: 14px; padding-right: 14px; }
+  .rang { flex-wrap: wrap; gap: 8px 20px; } .rang > div { flex-basis: 230px; } .rang > span { flex-wrap: wrap; }
   .haut { flex-wrap: wrap; } .actions { flex-wrap: wrap; } #frise { grid-template-columns: 1fr; } #pistes { display: flex; flex-wrap: wrap; padding: 0 0 4px; }
   .el { grid-template-columns: minmax(0, 1fr); padding-left: 24px; } .el > time { display: none; }
   .el::before { left: 6px; } .el::after { left: 2px; } .parle::after { left: 0; }
@@ -227,23 +242,13 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
     <div><b>T3 Chat Saver</b><div class="capture"><i class="point" id="voyant"></i><span id="capture">Connexion…</span></div></div>
   </div>
   <div id="cotes" role="group" aria-label="Logiciels archivés"></div>
-  <div id="cotenote"><button class="lien" id="reimporter" title="Va chercher aussi les conversations d'avant"></button></div>
   <nav id="liste" aria-label="Conversations"></nav>
   <div class="pied">
     <button id="maj" hidden><b></b><span></span></button>
     <button class="nas" id="tout">Tout envoyer</button>
     <div class="jauge" id="jauge" hidden><i></i></div>
     <p id="retour" role="status"></p>
-    <div id="reglages" hidden>
-      <div class="reglage"><span>Dossier d'envoi</span><button class="petit" id="changer">Changer</button></div>
-      <p id="ou"><span></span><span></span></p>
-      <div class="reglage"><label for="heure">Envoi chaque jour à</label><input type="time" id="heure" required><button class="inter" id="quotidien" role="switch" aria-label="Envoyer chaque jour"></button></div>
-      <p>T3 Code et Claude Desktop y ont chacun leur dossier. <button class="lien" id="retirer" title="Les copies déjà envoyées ne sont pas effacées">Retirer le dossier</button></p>
-    </div>
-    <div class="liens">
-      <button class="lien" id="version" title="Chercher une mise à jour"></button>
-      <button class="lien" id="quitter" title="La capture continue quand tu fermes la fenêtre. Ce bouton l'arrête vraiment.">Arrêter la capture</button>
-    </div>
+    <button id="reglages" aria-controls="parametres" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 4.5h7M13 4.5h1M2 11.5h1M7 11.5h7"/><circle cx="11" cy="4.5" r="1.9"/><circle cx="5" cy="11.5" r="1.9"/></svg>Paramètres</button>
   </div>
 </aside>
 <main>
@@ -262,14 +267,46 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
   </header>
   <div id="fil" tabindex="0"><p class="vide">Tes conversations apparaissent ici dès que tu écris un message.</p></div>
   <button id="bas" hidden></button>
+  <section id="parametres" aria-labelledby="partitre" tabindex="-1" hidden><div class="page">
+    <div class="partete"><h1 id="partitre">Paramètres</h1><button class="petit" id="parfermer">Fermer</button></div>
+    <h2>Mises à jour</h2><div class="carte">
+      <div class="rang"><div><b>T3 Chat Saver</b><small id="majetat"></small></div><span><button class="petit" id="nouveautes">Nouveautés</button><button class="petit" id="version">Rechercher une mise à jour</button></span></div>
+      <div class="rang"><div><b>Rechercher toute seule</b><small>Au démarrage, puis toutes les 6 heures</small></div><button class="inter" role="switch" data-reglage="maj_auto" aria-label="Rechercher les mises à jour toute seule"></button></div>
+      <div class="rang"><div><b>Installer toute seule</b><small>L'appli redémarre alors sans demander. Tes conversations et tes réglages sont gardés.</small></div><button class="inter" role="switch" data-reglage="maj_installer" aria-label="Installer les mises à jour toute seule"></button></div>
+    </div>
+    <h2>Copie des conversations</h2><div class="carte">
+      <div class="rang"><div><b>Dossier d'envoi</b><small><span id="ou"><span></span><span></span></span></small></div><span><button class="petit" id="ouvrirenvoi">Ouvrir</button><button class="petit" id="retirer" title="Les copies déjà envoyées ne sont pas effacées">Retirer</button><button class="petit" id="changer">Changer</button></span></div>
+      <div class="rang"><div><b>Envoi chaque jour</b><small id="dernierenvoi"></small></div><span><input type="time" id="heure" required aria-label="Heure de l'envoi"><button class="inter" id="quotidien" role="switch" aria-label="Envoyer chaque jour"></button></span></div>
+      <div class="rang"><div><b>Me prévenir de l'envoi automatique</b><small>Une bulle près de l'horloge</small></div><select id="prevenir" aria-label="Me prévenir de l'envoi automatique"><option value="echec">S'il échoue</option><option value="toujours">À chaque fois</option><option value="jamais">Jamais</option></select></div>
+    </div>
+    <h2>Affichage</h2><div class="carte">
+      <div class="rang"><div><b>Taille du texte</b><small>Dans les conversations</small></div><select id="p-taille" aria-label="Taille du texte"><option value="13">Petite</option><option value="14">Normale</option><option value="16">Grande</option><option value="18">Très grande</option></select></div>
+      <div class="rang"><div><b>Ouvrir une conversation sur</b><small></small></div><select id="p-ouverture" aria-label="Ouvrir une conversation sur"><option value="resume">Son résumé</option><option value="fin">Ses derniers messages</option></select></div>
+      <div class="rang"><div><b>Conversations dans la liste</b><small>Les autres restent archivées et envoyées</small></div><select id="p-periode" aria-label="Conversations dans la liste"><option value="0">Toutes</option><option value="1">Dernières 24 heures</option><option value="7">7 derniers jours</option><option value="30">30 derniers jours</option></select></div>
+      <div class="rang"><div><b>Montrer celles supprimées de T3</b><small></small></div><button class="inter" id="p-supprimees" role="switch" aria-label="Montrer les conversations supprimées de T3"></button></div>
+      <div class="rang"><div><b>Logiciels dans la colonne</b><small>N'arrête pas l'archivage de l'autre</small></div><select id="p-cotes" aria-label="Logiciels dans la colonne"><option value="tous">T3 Code et Claude</option><option value="t3">T3 Code seulement</option><option value="claude">Claude seulement</option></select></div>
+    </div>
+    <h2>Archivage sur ce PC</h2><div class="carte">
+      <div id="logiciels"></div>
+      <div class="rang"><div><b>Dossier des conversations</b><small id="place"></small></div><span><button class="petit" id="copierconv">Copier le chemin</button><button class="petit" id="ouvrirconv">Ouvrir</button></span></div>
+    </div>
+    <h2>Programme</h2><div class="carte">
+      <div class="rang"><div><b>Lancer avec Windows</b><small>Réduite près de l'horloge</small></div><button class="inter" role="switch" data-reglage="demarrage" aria-label="Lancer avec Windows"></button></div>
+      <div class="rang"><div><b>Réduire près de l'horloge</b><small>Sinon, la fenêtre réduite reste dans la barre des tâches</small></div><button class="inter" role="switch" data-reglage="reduire" aria-label="Réduire près de l'horloge"></button></div>
+      <div class="rang"><div><b>Journal des erreurs</b><small>Utile si quelque chose ne marche pas</small></div><button class="petit" id="erreurs">Montrer le fichier</button></div>
+      <div class="rang"><div><b>Redémarrer l'appli</b><small>La capture reprend toute seule</small></div><button class="petit" id="redemarrer">Redémarrer</button></div>
+      <div class="rang"><div><b>Arrêter la capture</b><small>Fermer la fenêtre ne l'arrête pas, ce bouton oui</small></div><button class="petit danger" id="quitter">Arrêter</button></div>
+    </div>
+  </div></section>
   <div id="bulle" hidden></div>
 </main>
 <div id="menu" role="menu" hidden></div>
 <div id="mot" role="status" hidden></div>
 <dialog id="fenmaj">
-  <h2></h2><p></p><div id="notes"></div><p id="majerreur" role="alert" hidden></p>
+  <h2></h2><p></p><div class="notes" id="notes"></div><p id="majerreur" role="alert" hidden></p>
   <div class="boutons"><button id="ignorer">Ignorer cette version</button><button id="tard">Plus tard</button><button class="nas" id="installer">Mettre à jour</button></div>
 </dialog>
+<dialog id="fennotes"><h2>Nouveautés</h2><p></p><div class="notes" tabindex="0"></div><div class="boutons"><button>Fermer</button></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
 const FILTRES = {
@@ -299,6 +336,11 @@ const ETATS = { running: "en cours", failed: "échec", cancelled: "annulé", int
 let replies = new Set(JSON.parse(localStorage.getItem("replies") || "[]"));
 let caches = new Set(JSON.parse(localStorage.getItem("caches") || "[]"));
 let convs = [], choisi = null, rev = 0, elements = new Map(), noeuds = new Map(), ordre = [], mesures = null, arrete = false, serie = 0;
+
+// Réglages d'affichage, propres à cette fenêtre.
+const prefs = { taille: "14", ouverture: "resume", periode: "0", supprimees: true, cotes: "tous", ...JSON.parse(localStorage.getItem("prefs") || "{}") };
+const appliquerTaille = () => document.documentElement.style.setProperty("--taille", prefs.taille + "px");
+appliquerTaille();
 
 const heure = (iso, o = { hour: "2-digit", minute: "2-digit", second: "2-digit" }) => iso ? new Date(iso).toLocaleTimeString("fr-FR", o) : "";
 const jour = iso => new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "long" });
@@ -462,8 +504,9 @@ async function charger() {
     avant = n;
   }
   voirResume(); filtrer();
-  if (premier) zone.scrollTop = 0; else if (enBas) zone.scrollTop = zone.scrollHeight;
-  if (!enBas || premier) { $("bas").textContent = premier ? "Aller à la fin" : "Nouveaux messages"; $("bas").hidden = zone.scrollHeight - zone.clientHeight < 90; }
+  const fin = premier && prefs.ouverture === "fin";
+  if (premier) zone.scrollTop = fin ? zone.scrollHeight : 0; else if (enBas) zone.scrollTop = zone.scrollHeight;
+  if (!fin && (!enBas || premier)) { $("bas").textContent = premier ? "Aller à la fin" : "Nouveaux messages"; $("bas").hidden = zone.scrollHeight - zone.clientHeight < 90; }
 }
 
 /* Aller à une étape, même si son type est masqué. */
@@ -620,6 +663,7 @@ function viser(ev, strict) {
 }
 
 function choisir(id) {
+  parametres(false);
   if (id === choisi) return;
   choisi = id; localStorage.setItem("choisi:" + cote, id); rev = 0; serie++; elements.clear(); noeuds.clear(); ordre = []; mesures = null; clips = []; demandesOuvertes = false;
   $("chercher").value = ""; $("bas").hidden = true;
@@ -638,7 +682,7 @@ function entete() {
 }
 let vue = "", vers = "";
 function liste() {
-  const ici = convs.filter(c => c.cote === cote);
+  const toutes = convs.filter(c => c.cote === cote), ici = toutes.filter(gardee);
   const cle = JSON.stringify([cote, cotes, choisi, [...replies], ici.map(c => [c, ...c.sous].map(x => [x.id, x.titre, x.actif, x.nb, x.envoi, x.projet, x.derniere]))]);
   if (cle === vue) return; vue = cle;
   const bouton = (x, racine) => {
@@ -658,7 +702,7 @@ function liste() {
     if (ouvert && c.sous.length) b.append(el("div", { className: "sous" }, ...c.sous.map(s => bouton(s))));
     return b;
   };
-  voirCotes(ici);
+  voirCotes();
   const projets = new Map();
   for (const c of ici) projets.has(c.projet_id) ? projets.get(c.projet_id).push(c) : projets.set(c.projet_id, [c]);
   $("liste").replaceChildren(...[...projets].map(([id, cs]) => {
@@ -672,8 +716,17 @@ function liste() {
     b.setAttribute("aria-expanded", ouvert);
     return el("div", {}, b, ouvert ? el("div", { className: "groupe" }, ...cs.map(ligne)) : null);
   }));
-  if (!ici.length) $("liste").append(invite());
+  if (!toutes.length) $("liste").append(invite());
+  const cachees = toutes.length - ici.length, s = cachees > 1 ? "s" : "";
+  if (cachees) $("liste").append(el("div", { id: "cachees" }, `${nb(cachees)} conversation${s} cachée${s} par tes réglages`,
+    el("button", { className: "lien", textContent: "Tout montrer", onclick: () => preferer({ periode: "0", supprimees: true }) })));
   $("liste").scrollTop = defile;
+}
+
+/* Ce que les réglages laissent dans la liste. Une conversation ouverte ou en cours y reste toujours. */
+function gardee(c) {
+  if (c.actif || c.id === choisi || c.sous.some(s => s.actif || s.id === choisi)) return true;
+  return (prefs.supprimees || !c.supprime) && (prefs.periode === "0" || Date.now() - Date.parse(c.derniere) < prefs.periode * 864e5);
 }
 
 /* Clic droit sur une conversation, un sous-agent ou un projet. */
@@ -749,19 +802,17 @@ $("menu").oncontextmenu = ev => ev.preventDefault();
 /* Les deux côtés : on regarde l'un ou l'autre, et chacun a son interrupteur. */
 let cote = localStorage.getItem("cote") || "t3", cotes = {};
 const activer = (k, actif) => { cotes[k].actif = actif; vue = ""; liste(); return api("/api/cote", { cote: k, actif }).catch(panne); };
-function voirCotes(ici) {
+const etatCote = c => c.erreur ? "En panne" : !c.present ? "Introuvable" : c.actif ? "Archivé en direct" : "Coupé";
+function voirCotes() {
+  $("cotes").hidden = prefs.cotes !== "tous";
   $("cotes").replaceChildren(...Object.entries(cotes).map(([k, c]) => {
-    const etat = c.erreur ? "En panne" : !c.present ? "Introuvable" : c.actif ? "Archivé en direct" : "Coupé";
+    const etat = etatCote(c);
     const inter = el("button", { className: "inter", title: c.actif ? "Couper. Ce qui est déjà archivé reste." : "Activer", onclick: () => activer(k, !c.actif) });
     inter.setAttribute("role", "switch"); inter.setAttribute("aria-checked", c.actif); inter.setAttribute("aria-label", `Archiver ${c.nom}`);
     const b = el("button", { title: c.erreur || c.nom, onclick: () => changerCote(k) }, el("b", { textContent: c.nom.split(" ")[0] === "Claude" ? "Claude" : c.nom }), el("small", { textContent: etat, className: c.erreur ? "ko" : "" }));
     b.setAttribute("aria-pressed", k === cote);
     return el("div", { className: "cote" + (k === cote ? " vu" : "") }, b, inter);
   }));
-  const c = cotes[cote], i = c?.import;
-  $("reimporter").hidden = !c?.actif || !c.present || !ici.length;
-  $("reimporter").disabled = !!i?.en_cours;
-  $("reimporter").textContent = i?.en_cours ? "Réimport en cours…" : i ? (i.nouvelles ? `${i.nouvelles} conversation${i.nouvelles > 1 ? "s" : ""} réimportée${i.nouvelles > 1 ? "s" : ""}` : "Rien d'autre à réimporter") : "Réimporter l'existant";
 }
 function invite() {
   const c = cotes[cote], z = el("div", { id: "invite" }); if (!c) return z;
@@ -769,11 +820,12 @@ function invite() {
   if (!c.present) z.append(el("p", { textContent: `${c.nom} n'a rien enregistré sur ce PC pour l'instant.` }));
   else if (!c.actif) z.append(el("p", { textContent: cote === "claude" ? "Enregistre tes conversations de l'onglet Code de Claude Desktop, comme pour T3. Tout reste sur ce PC et dans ton dossier d'envoi." : "L'archivage de T3 Code est coupé." }), grand(`Archiver ${c.nom}`, () => activer(cote, true)));
   else z.append(el("p", { textContent: "Les prochains messages apparaîtront ici tout seuls. Tu peux aussi aller chercher les conversations d'avant : il peut y manquer des infos." }),
-    Object.assign(grand(c.import?.en_cours ? "Réimport en cours…" : c.import ? "Rien à réimporter" : "Réimporter l'existant", reimporter), { disabled: !!c.import?.en_cours }));
+    Object.assign(grand(c.import?.en_cours ? "Réimport en cours…" : c.import ? "Rien à réimporter" : "Réimporter l'existant", () => reimporter()), { disabled: !!c.import?.en_cours }));
   return z;
 }
-const reimporter = () => { cotes[cote].import = { en_cours: true }; vue = ""; liste(); return api("/api/reimporter", { cote }).catch(panne); };
-function changerCote(k) {
+const reimporter = (k = cote) => { cotes[k].import = { en_cours: true }; vue = ""; liste(); voirLogiciels(); return api("/api/reimporter", { cote: k }).catch(panne); };
+function changerCote(k, fermer = true) {
+  if (fermer) parametres(false);
   if (k === cote) return;
   cote = k; localStorage.setItem("cote", k); choisi = null; vue = ""; rev = 0; serie++;
   elements.clear(); noeuds.clear(); ordre = []; clips = []; $("bas").hidden = true;
@@ -781,7 +833,7 @@ function changerCote(k) {
   prendre(); liste(); entete();
 }
 function prendre() {
-  const ici = convs.filter(c => c.cote === cote); if (choisi || !ici.length) return;
+  const ici = convs.filter(c => c.cote === cote); if (choisi || !ici.length || $("reglages").ariaExpanded === "true") return;
   const avant = localStorage.getItem("choisi:" + cote);
   choisir(trouver(avant)[1]?.cote === cote ? avant : ici[0].id);
 }
@@ -794,7 +846,10 @@ let versionVue = null, lancement = null, enMaj = false, infoMaj = null;
 function voirMaj(e) {
   if (lancement && lancement !== e.lancement) return location.reload();  // le programme a redémarré, peut-être mis à jour
   lancement = e.lancement; versionVue = e.version; infoMaj = e.maj; enMaj = !!e.maj?.en_cours;
-  $("version").textContent = e.maj_message || `Version ${e.version}`;
+  $("version").textContent = e.maj ? `Voir la version ${e.maj.version}` : "Rechercher une mise à jour"; $("version").disabled = enMaj || recherche;
+  const vu = e.maj_cherche && e.maj_cherche * 1000;
+  $("majetat").textContent = [`Version ${e.version}`, recherche ? "Recherche…" : e.maj ? `La ${e.maj.version} est disponible` : e.maj_message,
+    !recherche && vu ? `Vérifié ${new Date(vu).toDateString() === new Date().toDateString() ? "à" : "le"} ${quand(vu)}` : ""].filter(Boolean).join(". ");
   $("maj").hidden = !e.maj;
   if (!e.maj) return $("fenmaj").close();
   $("maj").firstChild.textContent = `Version ${e.maj.version} disponible`;
@@ -811,8 +866,9 @@ async function tour() {
     vers = e.destination; surNas = e.nas;
     const coupe = vers.lastIndexOf("\\", vers.lastIndexOf("\\") - 1);  // les deux derniers dossiers restent lisibles
     $("ou").title = vers; $("ou").firstChild.textContent = coupe > 2 ? vers.slice(0, coupe) : ""; $("ou").lastChild.textContent = coupe > 2 ? vers.slice(coupe) : vers;
-    $("ou").firstChild.hidden = coupe <= 2;
-    $("quotidien").setAttribute("aria-checked", e.envoi_actif); $("heure").disabled = !e.envoi_actif;
+    $("ou").firstChild.hidden = coupe <= 2; if (!vers) $("ou").lastChild.textContent = "Aucun : tout reste sur ce PC";
+    voirParametres(e);
+    $("quotidien").setAttribute("aria-checked", e.envoi_actif); $("heure").disabled = !e.envoi_actif || !vers;
     if (document.activeElement !== $("heure") && !heureEnvoi) $("heure").value = e.heure_envoi;
     if (e.conversations) { convs = e.conversations; numeroListe = e.liste; }  // absente si rien n'a changé
     cotes = e.cotes;
@@ -829,7 +885,7 @@ async function tour() {
     r.hidden = !r.textContent;
     $("tout").textContent = vers ? (e.nas ? "Tout envoyer sur le NAS" : "Tout envoyer") : "Choisir un dossier d'envoi";
     $("envoyer").textContent = e.nas ? "Envoyer sur le NAS" : "Envoyer";
-    $("envoyer").hidden = $("reglages").hidden = !vers;
+    $("envoyer").hidden = !vers;
     prendre();
     liste(); await charger(); entete();
   } catch (x) { panne(); }
@@ -841,7 +897,7 @@ $("tout").onclick = () => vers ? envoyer(null) : dossier("choisir");
 $("changer").onclick = () => dossier("choisir");
 $("retirer").onclick = () => dossier("retirer");
 $("quotidien").onclick = () => {
-  const actif = $("quotidien").getAttribute("aria-checked") !== "true";
+  const actif = !coche($("quotidien"));
   $("quotidien").setAttribute("aria-checked", actif); $("heure").disabled = !actif;
   api("/api/quotidien", { actif }).catch(panne);
 };
@@ -854,7 +910,74 @@ $("heure").onchange = () => {
 $("envoyer").onclick = () => envoyer(trouver(choisi)[1].id);
 $("dossier").onclick = () => ouvrirChemin({ id: trouver(choisi)[1].id });
 $("titre").oncontextmenu = ev => { const [x] = trouver(choisi); if (x) ouvrirMenu(ev, $("titre"), actionsDe(x)); };
-$("quitter").onclick = () => { if (confirm("Arrêter la capture ? Relance l'icône du bureau pour la reprendre.")) api("/api/quitter", {}).then(() => { arrete = true; panne(); }); };
+$("quitter").onclick = () => { if (confirm("Arrêter la capture ? Relance l'icône du bureau pour la reprendre.")) api("/api/quitter", {}).then(() => { arrete = true; panne(); }).catch(rate); };
+
+/* L'onglet Paramètres */
+let recherche = false;
+const coche = b => b.getAttribute("aria-checked") === "true";
+function parametres(ouvert) {
+  if (ouvert === !$("parametres").hidden) return;
+  $("parametres").hidden = !ouvert; $("reglages").setAttribute("aria-expanded", ouvert);
+  for (const id of ["tete", "fil", "bas"]) $(id).inert = ouvert;
+  history.replaceState(null, "", ouvert ? "#parametres" : location.pathname);  // reste ouvert si la page se recharge
+  if (!ouvert) return;
+  $("parametres").scrollTop = 0; $("parametres").focus({ preventScroll: true });
+  $("place").textContent = "Calcul de la place prise…";
+  api("/api/place").then(p => { $("place").textContent = `${taille(p.conversations)}, plus ${taille(p.archive)} pour l'archive de l'appli`; }, () => { $("place").textContent = ""; });
+}
+const taille = o => o < 1e9 ? `${nb(Math.ceil(o / 1e6))} Mo` : `${(o / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go`;
+function voirParametres(e) {
+  for (const b of document.querySelectorAll("[data-reglage]")) if (!b.disabled) b.setAttribute("aria-checked", e.reglages[b.dataset.reglage]);
+  if (document.activeElement !== $("prevenir")) $("prevenir").value = e.reglages.prevenir;
+  $("prevenir").disabled = $("quotidien").disabled = $("retirer").disabled = $("ouvrirenvoi").disabled = !vers;
+  $("changer").textContent = vers ? "Changer" : "Choisir";
+  const dernier = convs.reduce((d, c) => c.envoi && c.envoi.date > d ? c.envoi.date : d, "");
+  $("dernierenvoi").textContent = dernier ? `Dernière conversation envoyée le ${new Date(dernier).toLocaleString("fr-FR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}` : "";
+  voirLogiciels();
+}
+let vueLogiciels = "";
+function voirLogiciels() {
+  const cle = JSON.stringify(cotes); if (cle === vueLogiciels) return; vueLogiciels = cle;
+  $("logiciels").replaceChildren(...Object.entries(cotes).map(([k, c]) => {
+    const i = c.import, s = i?.nouvelles > 1 ? "s" : "";
+    const suite = !i ? "" : i.en_cours ? ". Réimport en cours…" : i.nouvelles ? `. ${nb(i.nouvelles)} conversation${s} réimportée${s}` : ". Rien d'autre à réimporter";
+    const inter = el("button", { className: "inter", title: c.actif ? "Couper. Ce qui est déjà archivé reste." : "Activer", onclick: () => activer(k, !c.actif).then(voirLogiciels) });
+    inter.setAttribute("role", "switch"); inter.setAttribute("aria-checked", c.actif); inter.setAttribute("aria-label", `Archiver ${c.nom}`);
+    return el("div", { className: "rang" }, el("div", {}, el("b", { textContent: c.nom }), el("small", { textContent: etatCote(c) + suite, className: c.erreur ? "ko" : "", title: c.erreur || "" })),
+      el("span", {}, el("button", { className: "petit", textContent: "Réimporter l'existant", title: "Va chercher aussi les conversations d'avant", disabled: !c.actif || !c.present || !!i?.en_cours, onclick: () => reimporter(k) }), inter));
+  }));
+}
+function voirPrefs() {
+  for (const k of ["taille", "ouverture", "periode", "cotes"]) $("p-" + k).value = prefs[k];
+  $("p-supprimees").setAttribute("aria-checked", prefs.supprimees);
+}
+function preferer(change) {
+  Object.assign(prefs, change); localStorage.setItem("prefs", JSON.stringify(prefs)); voirPrefs(); appliquerTaille();
+  if (prefs.cotes !== "tous") changerCote(prefs.cotes, false);
+  vue = ""; liste();
+}
+for (const k of ["taille", "ouverture", "periode", "cotes"]) $("p-" + k).onchange = ev => preferer({ [k]: ev.target.value });
+$("p-supprimees").onclick = () => preferer({ supprimees: !prefs.supprimees });
+const regler = (cle, valeur) => api("/api/reglage", { cle, valeur });
+for (const b of document.querySelectorAll("[data-reglage]")) b.onclick = () => {
+  const valeur = !coche(b); b.setAttribute("aria-checked", valeur); b.disabled = true;
+  regler(b.dataset.reglage, valeur).catch(x => { b.setAttribute("aria-checked", !valeur); rate(x); }).finally(() => { b.disabled = false; });
+};
+$("prevenir").onchange = ev => regler("prevenir", ev.target.value).catch(rate);
+$("reglages").onclick = () => parametres($("parametres").hidden);
+$("parfermer").onclick = () => { parametres(false); prendre(); $("reglages").focus(); };
+$("parametres").onkeydown = ev => { if (ev.key === "Escape" && ev.target.tagName !== "SELECT") $("parfermer").onclick(); };
+$("ouvrirenvoi").onclick = () => ouvrirChemin({ lieu: "envoi" });
+$("ouvrirconv").onclick = () => ouvrirChemin({ lieu: "conversations" });
+$("copierconv").onclick = () => copierChemin({ lieu: "conversations" });
+$("erreurs").onclick = () => ouvrirChemin({ lieu: "erreurs" });
+$("redemarrer").onclick = () => api("/api/redemarrer", {}).then(() => { $("redemarrer").disabled = true; dire("Redémarrage…"); }).catch(rate);
+$("nouveautes").onclick = () => api("/api/nouveautes").then(r => {
+  const f = $("fennotes"), z = f.querySelector(".notes");
+  f.querySelector("p").textContent = `Tu as la version ${versionVue}.`; z.replaceChildren(md(r.texte.replace(/^# .*\n+/, ""))); f.showModal(); z.scrollTop = 0;
+}).catch(rate);
+$("fennotes").querySelector("button").onclick = () => $("fennotes").close();
+voirPrefs();
 $("maj").onclick = () => {
   const [h, p] = $("fenmaj").children;
   h.textContent = `T3 Chat Saver ${infoMaj.version} est disponible`;
@@ -865,11 +988,16 @@ $("maj").onclick = () => {
 $("tard").onclick = () => $("fenmaj").close();
 $("ignorer").onclick = () => { api("/api/maj", { action: "ignorer" }).catch(panne); $("fenmaj").close(); };
 $("installer").onclick = () => { enMaj = true; $("installer").disabled = true; api("/api/maj", { action: "installer" }).catch(panne); };
-$("version").onclick = () => { $("version").textContent = "Recherche…"; api("/api/maj", { action: "verifier" }).catch(panne); };
+$("version").onclick = async () => {
+  if (infoMaj) return $("maj").onclick();
+  recherche = true; $("version").disabled = true; $("majetat").textContent = `Version ${versionVue}. Recherche…`;
+  await api("/api/maj", { action: "verifier", attendre: true }).catch(rate); recherche = false;
+};
 $("chercher").oninput = filtrer;
 $("bas").onclick = () => { $("fil").scrollTop = $("fil").scrollHeight; };
-$("reimporter").onclick = reimporter;
 $("haut").onclick = () => { $("fil").scrollTop = 0; };
+if (prefs.cotes !== "tous") cote = prefs.cotes;
+if (location.hash === "#parametres") parametres(true);
 let trame = 0;
 $("fil").onscroll = () => { cancelAnimationFrame(trame); trame = requestAnimationFrame(dessinerFrise); const z = $("fil"); if (z.scrollHeight - z.scrollTop - z.clientHeight < 90) $("bas").hidden = true; };
 tour();

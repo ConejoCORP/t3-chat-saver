@@ -19,8 +19,9 @@ Enregistre tes conversations T3 Code et Claude Desktop en direct, et les range d
 ## Utiliser
 
 - **Voir ce qui s'est passé** : chaque conversation s'ouvre sur son résumé et une frise, avec une piste par type d'étape. Clique dans la frise pour aller à ce moment du déroulé.
-- **Récupérer les anciennes conversations** : clique sur « Réimporter l'existant ». Elles sont signalées comme réimportées, dans l'appli et pour l'IA : il peut y manquer des infos.
-- **Garder une copie ailleurs** : clique sur « Choisir un dossier d'envoi » (NAS, cloud, disque). La copie se met à jour chaque jour à l'heure réglée en bas de l'appli, ou quand tu cliques. T3 Code et Claude y ont chacun leur dossier.
+- **Récupérer les anciennes conversations** : dans les Paramètres, clique sur « Réimporter l'existant ». Elles sont signalées comme réimportées, dans l'appli et pour l'IA : il peut y manquer des infos.
+- **Garder une copie ailleurs** : clique sur « Choisir un dossier d'envoi » (NAS, cloud, disque). La copie se met à jour chaque jour à l'heure que tu veux, ou quand tu cliques. T3 Code et Claude y ont chacun leur dossier.
+- **Régler l'appli** : ouvre les Paramètres, en bas à gauche (mises à jour, démarrage avec Windows, envoi, affichage).
 - **Faire analyser une conversation** : ouvre son dossier, donne-le à une IA et demande-lui de commencer par `A-LIRE-EN-PREMIER.md`.
 
 Chaque dossier contient un bilan, la conversation complète, celles des sous-agents, et un journal de chaque lecture, recherche, commande et compactage, avec les jetons.

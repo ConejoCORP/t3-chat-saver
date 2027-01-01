@@ -38,11 +38,14 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.8.0"  # modifié par release.py
+VERSION = "1.9.0"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
 COTES = {"t3": "T3 Code", "claude": "Claude Desktop"}
+# réglage -> (valeur de départ, valeurs possibles)
+REGLAGES = {"maj_auto": (True, (True, False)), "maj_installer": (False, (True, False)), "reduire": (True, (True, False)),
+            "prevenir": ("echec", ("jamais", "echec", "toujours"))}
 log = logging.getLogger(MARQUE)
 
 # genre d'entité -> (table T3, colonne id, colonne du fil)
@@ -452,7 +455,7 @@ def conversations(c):
                 "projet_id": d.get("projectId") or "",
                 "modele": modele(d.get("modelSelection")), "cree": d.get("createdAt"), "maj": maj or d.get("updatedAt"),
                 "cote": d.get("logiciel") or "t3", "importe": (imports.get(i) or {}).get("quand"), "pc": (imports.get(i) or {}).get("pc"),
-                "actif": i in actifs and (d.get("logiciel") or "t3") in suivis and not (imports.get(i) or {}).get("pc"), "nb": nb or 0, "rev": rev,
+                "actif": i in actifs and not d.get("deletedAt") and (d.get("logiciel") or "t3") in suivis and not (imports.get(i) or {}).get("pc"), "nb": nb or 0, "rev": rev,
                 "supprime": bool(d.get("deletedAt")), "archive": bool(d.get("archivedAt"))}
         res[i] = info
     racines = {}
@@ -1060,6 +1063,18 @@ def tenue_ailleurs(conv, dossier):
         return False
 
 
+def poids_dossier(dossier):
+    """Place prise, en octets."""
+    total = 0
+    try:
+        with os.scandir(dossier) as entrees:
+            for e in entrees:
+                total += poids_dossier(e.path) if e.is_dir(follow_symlinks=False) else e.stat(follow_symlinks=False).st_size
+    except OSError:  # un fichier vient d'être remplacé
+        pass
+    return total
+
+
 def creneau(instant, heure):
     """Dernier passage de l'heure d'envoi automatique (« HH:MM »), aujourd'hui ou hier."""
     h, m = map(int, heure.split(":"))
@@ -1085,6 +1100,9 @@ class Application:
         self.redemarrage, self.lancement = False, maintenant()
         self.heure_envoi, self.prochain_controle = self.lire("heure_envoi") or f"{getattr(opts, 'heure_envoi', 3):02d}:00", 0
         self.envoi_actif = self.lire("envoi_actif") is not False
+        self.reglages = {k: depart if self.lire(k) is None else self.lire(k) for k, (depart, _) in REGLAGES.items()}
+        self.lien = horloge.lien_demarrage(TITRE)
+        self.prevenir, self.echec_signale = log.info, None  # remplacé par la bulle de l'icône
         self.maj = maj.MisesAJour(ICI, os.environ.get("T3SAVER_VERSION") or VERSION, self.lire, self.noter, self.redemarrer)
 
     def lire(self, cle):
@@ -1094,6 +1112,38 @@ class Application:
     def noter(self, cle, valeur):
         with closing(self.archive.ouvrir()) as c, c:
             ecrire_meta(c, cle, valeur)
+
+    def regler(self, cle, valeur):
+        """Change un réglage de l'onglet Paramètres. Faux si la demande n'a pas de sens."""
+        if cle == "demarrage" and isinstance(valeur, bool):
+            horloge.lancer_avec_windows(self.lien, ICI, valeur)
+            return True
+        depart, possibles = REGLAGES.get(cle, (None, ()))
+        if type(valeur) is not type(depart) or valeur not in possibles:
+            return False
+        self.noter(cle, valeur)
+        self.reglages[cle] = valeur
+        return True
+
+    def lieu(self, nom):
+        """Dossiers que l'onglet Paramètres sait ouvrir."""
+        chemin = {"conversations": self.documents.dossier, "envoi": self.destination,
+                  "erreurs": self.archive.chemin.parent / "journal.log"}.get(nom)
+        if not chemin or not chemin.exists():
+            raise FileNotFoundError("Le dossier d'envoi ne répond pas" if nom == "envoi" else "Rien à ouvrir pour l'instant")
+        return chemin
+
+    def place_prise(self):
+        return {"conversations": poids_dossier(self.documents.dossier), "archive": poids_dossier(self.archive.chemin.parent)}
+
+    def signaler_envoi(self, nuit):
+        """Bulle après l'envoi automatique, selon le réglage. Un échec est réessayé, mais n'est signalé qu'une fois par jour."""
+        choix, ok = self.reglages["prevenir"], self.envoi["ok"]
+        if ok is False and choix != "jamais" and self.echec_signale != nuit:
+            self.echec_signale = nuit
+            self.prevenir(f"L'envoi automatique a échoué. {self.envoi['message']}")
+        elif ok and choix == "toujours":
+            self.prevenir(f"Envoi automatique : {self.envoi['message']}")
 
     def _viser(self, chemin):
         self.destination = Path(chemin) if chemin else None
@@ -1294,6 +1344,8 @@ class Application:
         finally:
             self.envoi["en_cours"] = False
             self.verrou_envoi.release()
+            if nuit:
+                self.signaler_envoi(nuit)
 
     def chemin(self, ident, copie=False, projet=False):
         """Où lire une conversation, un sous-agent ou un projet : sur ce PC (mis à jour avant), ou dans le dossier d'envoi."""
@@ -1389,10 +1441,15 @@ def requetes(app, port):
                 if url.path == "/api/etat":
                     liste, numero = app.conversations(), str(app.numero_liste)
                     return self.repondre({
-                        "app": MARQUE, "lancement": app.lancement, "version": app.maj.version, "maj": app.maj.info, "maj_message": app.maj.message,
+                        "app": MARQUE, "lancement": app.lancement, "version": app.maj.version, "maj": app.maj.info, "maj_message": app.maj.message, "maj_cherche": app.maj.cherche,
+                        "reglages": {**app.reglages, "demarrage": app.lien.exists()},
                         "heure_envoi": app.heure_envoi, "envoi_actif": app.envoi_actif, "erreur": app.capture.erreur, "cotes": app.cotes(), "derniere": app.capture.derniere,
                         "destination": str(app.destination or ""), "nas": app.nas, "racine": str(ICI), "envoi": app.envoi,
                         "liste": numero, "conversations": None if q.get("liste") == numero else liste})
+                if url.path == "/api/place":
+                    return self.repondre(app.place_prise())
+                if url.path == "/api/nouveautes":
+                    return self.repondre({"texte": (ICI / "CHANGELOG.md").read_text("utf-8")})
                 if url.path == "/api/fil":
                     return self.repondre(self.fil(q["id"], int(q.get("depuis", 0))))
                 if url.path == "/api/element":
@@ -1433,6 +1490,9 @@ def requetes(app, port):
             if self.path == "/api/maj":
                 action = {"installer": app.maj.installer, "ignorer": app.maj.ignorer,
                           "verifier": lambda: app.maj.verifier(manuel=True)}.get(corps.get("action"))
+                if action and corps.get("attendre"):
+                    action()
+                    return self.repondre({"ok": True})
                 if action:
                     threading.Thread(target=action, daemon=True).start()
                     return self.repondre({"ok": True})
@@ -1452,9 +1512,20 @@ def requetes(app, port):
                 action = app.choisir_destination if corps["action"] == "choisir" else lambda: app.changer_destination(None)
                 threading.Thread(target=action, daemon=True).start()
                 return self.repondre({"ok": True})
+            if self.path == "/api/reglage":
+                try:
+                    if app.regler(corps.get("cle"), corps.get("valeur")):
+                        return self.repondre({"ok": True})
+                except (OSError, subprocess.SubprocessError) as e:
+                    return self.repondre({"erreur": str(e)}, code=500)
+                return self.repondre({"erreur": "demande invalide"}, code=400)
+            if self.path == "/api/redemarrer":
+                self.repondre({"ok": True})
+                app.redemarrer()
+                return
             if self.path in ("/api/ouvrir", "/api/chemin"):
                 try:
-                    chemin = app.chemin(corps.get("id"), bool(corps.get("copie")), bool(corps.get("projet")))
+                    chemin = app.lieu(str(corps["lieu"])) if corps.get("lieu") else app.chemin(corps.get("id"), bool(corps.get("copie")), bool(corps.get("projet")))
                     if self.path == "/api/ouvrir":
                         if chemin.is_dir():
                             os.startfile(chemin)
@@ -1512,7 +1583,7 @@ def creer_icone(app, port):
     icone = horloge.Icone(TITRE, ICI / "icone.ico", [
         ("Ouvrir", lambda: ouvrir_fenetre(port)),
         ("Tout envoyer", envoyer),
-        ("Arrêter la capture", app.arret.set)], etat, reduite)
+        ("Arrêter la capture", app.arret.set)], etat, reduite, lambda: app.reglages["reduire"])
     return icone
 
 
@@ -1572,9 +1643,13 @@ def main():
     if not opts.sans_fenetre:
         icone = creer_icone(app, opts.port)
         icone.start()
+        app.prevenir = icone.bulle
+        avant = app.lire("version_lancee")
+        app.noter("version_lancee", VERSION)
         if opts.apres:  # la fenêtre restée ouverte se recharge toute seule
-            icone.prete.wait(5)
-            icone.bulle(f"Mise à jour installée : version {VERSION}")
+            if avant != VERSION:
+                icone.prete.wait(5)
+                icone.bulle(f"Mise à jour installée : version {VERSION}")
         elif not opts.reduite:
             ouvrir_fenetre(opts.port, premiere=app.une_seule_fois("fenetre_ouverte"))
     threading.Thread(target=app.maj.surveiller, args=(app.arret, icone.bulle if icone else log.info), daemon=True).start()
