@@ -140,6 +140,33 @@ class Cas(Base):
                          ["T3 Code/Projet/2026-01-01 Nouveau nom"])
         self.assertEqual([x.name for x in (nas / "T3 Code").iterdir()], ["Projet"])
 
+    def test_chemins_du_clic_droit(self):
+        self.t3.fil("fil-b", "Aide", parent="fil-a")
+        self.t3.element("s", 1, fil="fil-b", type="assistant_message", text="réponse du sous-agent")
+        self.elements()
+        dossier = self.app.chemin("fil-a")
+        self.assertTrue((dossier / "A-LIRE-EN-PREMIER.md").is_file())
+        self.assertIn("réponse du sous-agent", self.app.chemin("fil-b").read_text("utf-8"))
+        self.assertEqual(self.app.chemin("fil-a", projet=True), dossier.parent)
+        with self.assertRaisesRegex(OSError, "ne répond pas"):
+            self.app.chemin("fil-a", copie=True)
+        with self.assertRaisesRegex(OSError, "introuvable"):
+            self.app.chemin("inconnu")
+
+        nas = self.d / "nas" / "saver"
+        nas.mkdir(parents=True)
+        with self.assertRaisesRegex(OSError, "Pas encore de copie"):
+            self.app.chemin("fil-a", copie=True)
+        self.app.capture_a_jour = lambda: None
+        self.app.verrou_envoi.acquire()
+        self.app._envoyer(None)
+        copie = self.app.chemin("fil-a", copie=True)
+        self.assertEqual(copie.relative_to(nas).parts[0], "T3 Code")
+        self.assertEqual(self.app.chemin("fil-b", copie=True).parent.parent, copie)
+        ailleurs = copie.with_name(copie.name.replace("Projet test", "Autre nom"))  # rangée autrement par l'autre ordi
+        copie.rename(ailleurs)
+        self.assertEqual(self.app.chemin("fil-a", copie=True), ailleurs)
+
     def test_documents_sans_reecriture_inutile(self):
         ecrits = []
         self.app.documents.ecrire = lambda conv: ecrits.append(conv["rev_totale"])

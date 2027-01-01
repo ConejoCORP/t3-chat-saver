@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 1.8.0
+
+- **Clic droit** sur une conversation, un sous-agent ou un projet : copier son chemin, sur ce PC ou dans le dossier d'envoi, copier son nom, ouvrir son dossier. Une conversation s'envoie aussi de là.
+
 ## 1.7.0
 
 - **Contexte max de chaque agent** : taille maximale, seuil de compactage automatique quand T3 le note, et contexte le plus plein atteint. C'est dans l'export pour chaque fil et chaque tour, et en haut de la conversation dans l'appli.

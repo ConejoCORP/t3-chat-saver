@@ -114,6 +114,16 @@ h1 { font-size: 14.5px; font-weight: 600; line-height: 1.35; margin: 0; }
 #bulle { position: fixed; z-index: 5; pointer-events: none; max-width: 380px; background: #24272c; border: 1px solid #ffffff2b; border-radius: 8px; padding: 6px 10px; font-size: 12.5px; box-shadow: 0 4px 18px #0009; overflow-wrap: anywhere; }
 #bulle small { display: block; color: var(--doux); font-size: 11.5px; }
 
+/* Clic droit, et le petit mot qui suit */
+#menu { position: fixed; z-index: 6; min-width: 210px; max-width: calc(100vw - 16px); background: #24272c; border: 1px solid #ffffff2b; border-radius: 9px; padding: 4px; box-shadow: 0 6px 24px #000a; }
+#menu button { display: block; width: 100%; background: none; border: 0; border-radius: 6px; padding: 5px 11px; text-align: left; font-size: 13px; }
+#menu button:hover, #menu button:focus { background: #ffffff1a; outline: none; }
+#menu button:disabled { color: var(--doux); background: none; cursor: default; }
+#menu hr { border: 0; border-top: 1px solid var(--trait); margin: 4px 7px; }
+.conv.vise, .projet.vise { background: var(--survol); box-shadow: inset 0 0 0 1px #ffffff2b; }
+#mot { position: fixed; z-index: 7; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(620px, calc(100vw - 32px)); background: #24272c; border: 1px solid #ffffff2b; border-radius: 9px; padding: 8px 14px; font-size: 13px; box-shadow: 0 4px 18px #0009; overflow-wrap: anywhere; }
+#mot.ko { border-color: var(--alerte); } #mot small { display: block; color: var(--doux); font-size: 12px; }
+
 /* Le résumé, avant le déroulé */
 #fil > #resume { max-width: 900px; margin: 0 auto 26px; border-bottom: 1px solid var(--trait); padding-bottom: 22px; }
 #resume .avis { border: 1px solid #f5b74f55; background: #f5b74f14; border-radius: 9px; padding: 9px 13px; margin-bottom: 16px; font-size: 13px; }
@@ -254,6 +264,8 @@ dialog h2 { font-size: 17px; font-weight: 620; margin: 0 0 3px; } dialog > p { c
   <button id="bas" hidden></button>
   <div id="bulle" hidden></div>
 </main>
+<div id="menu" role="menu" hidden></div>
+<div id="mot" role="status" hidden></div>
 <dialog id="fenmaj">
   <h2></h2><p></p><div id="notes"></div><p id="majerreur" role="alert" hidden></p>
   <div class="boutons"><button id="ignorer">Ignorer cette version</button><button id="tard">Plus tard</button><button class="nas" id="installer">Mettre à jour</button></div>
@@ -636,6 +648,7 @@ function liste() {
       if (x.envoi?.a_jour) { const v = el("span", { innerHTML: VU, title: "Copie à jour" }); v.style.display = "contents"; b.append(v); }
       b.append(el("small", { textContent: quand(x.derniere) }));
     }
+    b.oncontextmenu = ev => ouvrirMenu(ev, b, actionsDe(x));
     b.setAttribute("aria-current", x.id === choisi); return b;
   };
   const defile = $("liste").scrollTop;
@@ -655,12 +668,83 @@ function liste() {
       ouvert ? replies.add(id) : replies.delete(id);
       localStorage.setItem("replies", JSON.stringify([...replies])); liste();
     } }, el("span", { textContent: cs[0].projet }), actif ? el("i", { className: "point vit" }) : null, el("small", { textContent: cs.length }));
+    b.oncontextmenu = ev => ouvrirMenu(ev, b, actionsProjet(cs, ouvert, b));
     b.setAttribute("aria-expanded", ouvert);
     return el("div", {}, b, ouvert ? el("div", { className: "groupe" }, ...cs.map(ligne)) : null);
   }));
   if (!ici.length) $("liste").append(invite());
   $("liste").scrollTop = defile;
 }
+
+/* Clic droit sur une conversation, un sous-agent ou un projet. */
+let finMot = 0, surNas = false;
+function dire(texte, detail = "", ko = false) {
+  clearTimeout(finMot);
+  $("mot").replaceChildren(texte, ...(detail ? [el("small", { textContent: detail })] : []));
+  $("mot").className = ko ? "ko" : ""; $("mot").hidden = false;
+  finMot = setTimeout(() => { $("mot").hidden = true; }, ko ? 6000 : 3000);
+}
+const rate = x => dire(x instanceof TypeError ? "Le programme ne répond pas" : x.message, "", true);
+async function copierChemin(demande) {
+  // Le texte est promis tout de suite : mettre le dossier à jour peut prendre plus longtemps que ce que le navigateur accepte après un clic.
+  const attente = setTimeout(() => dire("Mise à jour du dossier…"), 400);
+  const chemin = api("/api/chemin", demande).then(r => r.chemin).finally(() => clearTimeout(attente));
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": chemin.then(c => new Blob([c], { type: "text/plain" })) })]);
+    dire("Chemin copié", await chemin);
+  } catch (x) { chemin.then(() => dire("Copie impossible, réessaie", "", true), rate); }
+}
+const copierNom = nom => navigator.clipboard.writeText(nom).then(() => dire("Nom copié", nom), () => dire("Copie impossible, réessaie", "", true));
+const ouvrirChemin = demande => api("/api/ouvrir", demande).catch(rate);
+const laBas = () => surNas ? "sur le NAS" : "dans le dossier d'envoi";
+function actionsDe(x) {
+  const racine = trouver(x.id)[1] || x, sous = racine.id !== x.id, copie = !!(vers && racine.envoi);
+  return [
+    [sous ? "Copier le chemin du fichier" : "Copier le chemin", () => copierChemin({ id: x.id })],
+    ...(copie ? [[`Copier le chemin ${laBas()}`, () => copierChemin({ id: x.id, copie: true })]] : []),
+    ["Copier le nom", () => copierNom(x.titre)], null,
+    [sous ? "Montrer le fichier" : "Ouvrir le dossier", () => ouvrirChemin({ id: x.id })],
+    ...(copie ? [[`${sous ? "Montrer le fichier" : "Ouvrir le dossier"} ${laBas()}`, () => ouvrirChemin({ id: x.id, copie: true })]] : []),
+    ...(vers && !sous ? [null, [surNas ? "Envoyer sur le NAS" : "Envoyer", () => envoyer(x.id), $("tout").disabled]] : []),
+  ];
+}
+function actionsProjet(cs, ouvert, bouton) {
+  const c = cs[0], envoyee = vers && cs.find(x => x.envoi);
+  return [
+    ["Copier le chemin du projet", () => copierChemin({ id: c.id, projet: true })],
+    ...(envoyee ? [[`Copier le chemin ${laBas()}`, () => copierChemin({ id: envoyee.id, projet: true, copie: true })]] : []),
+    ["Copier le nom", () => copierNom(c.projet)], null,
+    ["Ouvrir le dossier", () => ouvrirChemin({ id: c.id, projet: true })],
+    ...(envoyee ? [[`Ouvrir le dossier ${laBas()}`, () => ouvrirChemin({ id: envoyee.id, projet: true, copie: true })]] : []), null,
+    [ouvert ? "Replier" : "Déplier", () => bouton.onclick()],
+  ];
+}
+let fermerMenu = () => {};
+function ouvrirMenu(ev, sur, actions) {
+  ev.preventDefault(); fermerMenu();
+  const m = $("menu"), clavier = ev.button !== 2, r = sur.getBoundingClientRect();
+  m.replaceChildren(...actions.map(a => {
+    if (!a) return el("hr");
+    const b = el("button", { textContent: a[0], disabled: !!a[2], tabIndex: -1, onclick: () => { fermerMenu(); a[1](); } });
+    b.setAttribute("role", "menuitem"); b.onpointerenter = () => b.focus({ preventScroll: true }); return b;
+  }));
+  m.hidden = false; sur.classList.add("vise");
+  const x = clavier ? r.left + 20 : ev.clientX, y = clavier ? r.bottom : ev.clientY;
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + "px";
+  m.style.top = Math.max(8, y + m.offsetHeight + 8 > innerHeight ? y - m.offsetHeight : y) + "px";
+  const fin = new AbortController(), ecoute = (cible, nom, f) => cible.addEventListener(nom, f, { capture: true, signal: fin.signal });
+  fermerMenu = () => { fermerMenu = () => {}; fin.abort(); m.hidden = true; sur.classList.remove("vise"); if (m.contains(document.activeElement) || document.activeElement === document.body) sur.focus({ preventScroll: true }); };
+  ecoute(document, "pointerdown", e => m.contains(e.target) || fermerMenu());
+  for (const nom of ["blur", "resize", "wheel"]) ecoute(window, nom, e => (nom !== "blur" || e.target === window) && fermerMenu());
+  ecoute(document, "keydown", e => {
+    const choix = [...m.querySelectorAll("button:enabled")], i = choix.indexOf(document.activeElement);
+    const k = { ArrowDown: i + 1, ArrowUp: i < 0 ? -1 : i - 1, Home: 0, End: -1 }[e.key];
+    if (k !== undefined) { e.preventDefault(); choix.at(k % choix.length).focus(); }
+    else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); fermerMenu(); }
+  });
+  m.querySelector("button").focus({ preventScroll: true });
+}
+$("menu").oncontextmenu = ev => ev.preventDefault();
 
 /* Les deux côtés : on regarde l'un ou l'autre, et chacun a son interrupteur. */
 let cote = localStorage.getItem("cote") || "t3", cotes = {};
@@ -724,7 +808,7 @@ async function tour() {
   try {
     const e = await api("/api/etat?liste=" + numeroListe);
     voirMaj(e);
-    vers = e.destination;
+    vers = e.destination; surNas = e.nas;
     const coupe = vers.lastIndexOf("\\", vers.lastIndexOf("\\") - 1);  // les deux derniers dossiers restent lisibles
     $("ou").title = vers; $("ou").firstChild.textContent = coupe > 2 ? vers.slice(0, coupe) : ""; $("ou").lastChild.textContent = coupe > 2 ? vers.slice(coupe) : vers;
     $("ou").firstChild.hidden = coupe <= 2;
@@ -768,7 +852,8 @@ $("heure").onchange = () => {
   heureEnvoi = heure ? setTimeout(() => api("/api/heure", { heure }).catch(panne).finally(() => { heureEnvoi = 0; }), 600) : 0;
 };
 $("envoyer").onclick = () => envoyer(trouver(choisi)[1].id);
-$("dossier").onclick = () => api("/api/ouvrir", { id: trouver(choisi)[1].id }).catch(panne);
+$("dossier").onclick = () => ouvrirChemin({ id: trouver(choisi)[1].id });
+$("titre").oncontextmenu = ev => { const [x] = trouver(choisi); if (x) ouvrirMenu(ev, $("titre"), actionsDe(x)); };
 $("quitter").onclick = () => { if (confirm("Arrêter la capture ? Relance l'icône du bureau pour la reprendre.")) api("/api/quitter", {}).then(() => { arrete = true; panne(); }); };
 $("maj").onclick = () => {
   const [h, p] = $("fenmaj").children;

@@ -38,7 +38,7 @@ from commun import duree, en_texte, heure, local, nombre, resume, secondes, sort
 
 ICI = Path(__file__).resolve().parent
 T3 = Path.home() / ".t3" / "userdata"
-VERSION = "1.7.0"  # modifié par release.py
+VERSION = "1.8.0"  # modifié par release.py
 MARQUE = "t3-chat-saver"
 TITRE = "T3 Chat Saver"
 PROJ = "orchestration_v2_projection_"
@@ -1295,6 +1295,30 @@ class Application:
             self.envoi["en_cours"] = False
             self.verrou_envoi.release()
 
+    def chemin(self, ident, copie=False, projet=False):
+        """Où lire une conversation, un sous-agent ou un projet : sur ce PC (mis à jour avant), ou dans le dossier d'envoi."""
+        conv = next((x for x in self.conversations() if ident == x["id"] or any(s["id"] == ident for s in x["sous"])), None)
+        if not conv:
+            raise FileNotFoundError("Conversation introuvable")
+        if copie:
+            if not self.destination or not self.destination.is_dir():
+                raise FileNotFoundError("Le dossier d'envoi ne répond pas")
+            dossier = self.destination / conv["base"] / conv["dossier"]
+            if not dossier.is_dir():  # l'autre ordi a pu la ranger sous un autre nom
+                dossier = inventaire(self.destination).get(f"({court(conv['id'])})")
+            if not dossier:
+                raise FileNotFoundError("Pas encore de copie dans le dossier d'envoi")
+        else:
+            dossier = self.documents.ecrire(conv)
+        if projet:
+            return dossier.parent
+        if ident == conv["id"]:
+            return dossier
+        fichier = next((dossier / "sous-agents").glob(f"*({court(ident)}).md"), None)
+        if not fichier:
+            raise FileNotFoundError("Ce sous-agent n'est pas encore dans la copie" if copie else "Fichier du sous-agent introuvable")
+        return fichier
+
     def une_seule_fois(self, cle):
         """Vrai la première fois, puis toujours faux, même après un redémarrage."""
         with closing(self.archive.ouvrir()) as c, c:
@@ -1428,11 +1452,17 @@ def requetes(app, port):
                 action = app.choisir_destination if corps["action"] == "choisir" else lambda: app.changer_destination(None)
                 threading.Thread(target=action, daemon=True).start()
                 return self.repondre({"ok": True})
-            if self.path == "/api/ouvrir":
-                for conv in app.conversations():
-                    if conv["id"] == corps.get("id"):
-                        os.startfile(app.documents.ecrire(conv))
-                        return self.repondre({"ok": True})
+            if self.path in ("/api/ouvrir", "/api/chemin"):
+                try:
+                    chemin = app.chemin(corps.get("id"), bool(corps.get("copie")), bool(corps.get("projet")))
+                    if self.path == "/api/ouvrir":
+                        if chemin.is_dir():
+                            os.startfile(chemin)
+                        else:  # un fichier est montré dans son dossier
+                            subprocess.Popen(f'explorer /select,"{chemin}"')
+                    return self.repondre({"chemin": str(chemin)})
+                except OSError as e:
+                    return self.repondre({"erreur": e.strerror or str(e)}, code=404)
             if self.path == "/api/quitter":
                 self.repondre({"ok": True})
                 app.arret.set()
